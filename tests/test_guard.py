@@ -200,3 +200,20 @@ def test_phone_titles_are_ascii_for_ntfy():
 
     assert ascii_title("HOLD: 5× SPY 729 call 11-27") == "HOLD: 5x SPY 729 call 11-27"
     assert ascii_title("Target → 727.80 ✓").isascii()
+
+
+def test_a_pass_without_candles_says_it_could_not_check(tmp_path):
+    """A network drop raises ConnectError('') (2026-11-27 19:59): the position's card must say it wasn't checked, not
+    show an empty error that reads as no error ("No line under the trade" for a short, with nothing checked at all)."""
+    class ConnectError(Exception):
+        pass
+
+    def no_candles(sym):
+        raise ConnectError("")
+
+    g = Guard(tmp_path)
+    now = T0 + timedelta(minutes=30)
+    assert g.run(STATE, no_candles, lambda s: [], TZ, now) == []
+    pos = g.load()["positions"][0]
+    assert pos["error"].startswith(f"Not checked at {now:%H:%M}: couldn't get 1-minute candles (ConnectError: no connection)")
+    assert pos["bullish"] is True and "No HOLD or EXIT call" in pos["error"]

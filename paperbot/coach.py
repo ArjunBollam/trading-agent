@@ -48,7 +48,9 @@ starts, Eastern time). Use "" only for a point about a level or the session as a
 - patterns: chart patterns you can see clearly in these candles (double bottom, flag, wedge, triangle, head and \
 shoulders, range...), with the first and last candle (HH:MM from the data) and what it means for the positions. None \
 is fine.
-- watch: 1 to 3 prices from the data that would change the read, and why.
+- watch: 1 to 3 prices from the data that would change the read, each exactly as the data shows it, with what it is \
+there in "what", under 60 characters: "1m down line from 13:13", "Pivot R2", "VWAP", "Today's high". Say only what the \
+price is, never what crossing it would mean: the monitor shows where price is against it, and the trader decides.
 - Describe what the chart shows. Do not tell the trader to buy, sell, hold or close anything; a separate rule-based \
 guard does that, and they decide. Never suggest placing orders."""
 
@@ -72,8 +74,8 @@ SCHEMA: dict = {
             "properties": {"name": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"},
                            "meaning": {"type": "string"}}}},
         "watch": {"type": "array", "items": {
-            "type": "object", "additionalProperties": False, "required": ["price", "why"],
-            "properties": {"price": {"type": "number"}, "why": {"type": "string"}}}},
+            "type": "object", "additionalProperties": False, "required": ["price", "what"],
+            "properties": {"price": {"type": "number"}, "what": {"type": "string"}}}},
     },
 }
 
@@ -246,11 +248,13 @@ def contradicts(text: str, closes: set[float] | None) -> bool:
 
 
 def validate(answer: dict, labels: list[str], allowed: dict[str, set[float]] | set[str],
-             span: tuple[float, float]) -> tuple[dict, int]:
+             span: tuple[float, float], data: str | None = None) -> tuple[dict, int]:
     """Keep only what checks out against the data: candles that were sent, closes that are those candles' closes,
     "above" and "below" that agree with the numbers given, positions that are held, prices within the day's range (2%
-    either side), and answers in the expected shape (some models stray from it). Returns the cleaned answer and how
-    many items were dropped."""
+    either side) and, given the text the AI was shown (`data`), watch prices that are in it, and answers in the expected
+    shape (some models stray from it). A watch price keeps only what it is ("what"): an AI's own words on what crossing
+    it means once read "breaks above this level, reinforces the bearish bias" for a short. Returns the cleaned answer
+    and how many items were dropped."""
     dropped = 0
     lo, hi = span[0] * 0.98, span[1] * 1.02
     positions = []
@@ -280,12 +284,12 @@ def validate(answer: dict, labels: list[str], allowed: dict[str, set[float]] | s
     watch = []
     for x in answer.get("watch") or []:
         try:
-            price = float(x["price"])
+            price, what = float(x["price"]), str(x["what"]).strip()
         except (KeyError, TypeError, ValueError):
             dropped += 1
             continue
-        if lo <= price <= hi:
-            watch.append({"price": round(price, 2), "why": str(x.get("why", ""))[:200]})
+        if what and lo <= price <= hi and (data is None or f"{price:.2f}" in data):
+            watch.append({"price": round(price, 2), "what": what[:80]})
         else:
             dropped += 1
     return {"positions": positions, "patterns": patterns[:4], "watch": watch[:4]}, dropped
@@ -475,7 +479,7 @@ class Coach:
             reader: Any, now: datetime, why: str, send: Callable[[str, str, str], None] | None = None) -> dict:
         """Ask, check, save; push to the phone when a position's lean changes. Returns the saved read."""
         answer, used, served, spent = reader.read(text)
-        clean, dropped = validate(answer, [p["position"] for p in positions], allowed, span)
+        clean, dropped = validate(answer, [p["position"] for p in positions], allowed, span, text)
         read = clean | {"at": now.isoformat(), "why": why, "by": reader.label, "provider": reader.provider,
                         "free": reader.free, "model": served, "usage": used, "usd": round(spent, 4), "dropped": dropped}
         data = self.load()

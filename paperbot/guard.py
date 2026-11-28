@@ -214,6 +214,15 @@ def _with_price(name: str, price: float) -> str:
     return name if f"{price:.2f}" in name else f"{name} ({price:.2f})"
 
 
+def failed_check(e: Exception, now: datetime) -> str:
+    """What a pass that couldn't get candles shows on the position's card. Never empty: a network drop raises
+    ConnectError('') and an empty message would read as no error at all."""
+    why = str(e).strip() or {"ConnectError": "no connection", "ConnectTimeout": "no connection",
+                              "ReadTimeout": "the data feed timed out"}.get(type(e).__name__, "")
+    return (f"Not checked at {_hm(now)}: couldn't get 1-minute candles ({type(e).__name__}"
+            + (f": {why}" if why else "") + "). No HOLD or EXIT call until they come back.")[:240]
+
+
 def regular_now(now: datetime, close_at: datetime | None) -> bool:
     """Regular hours, 9:30 to today's close (13:00 on half days), when check-ins go out."""
     end = close_at.time() if close_at and close_at.date() == now.date() else time(16)
@@ -250,7 +259,8 @@ class Guard:
             try:
                 bars = [b for b in candles(pos.symbol) if b.t + timedelta(minutes=1, seconds=20) <= now]  # settled closes only
             except Exception as e:  # no candles this pass: say so, try again next time
-                statuses.append({"position": pos.label, "symbol": pos.symbol, "error": str(e)[:200]})
+                statuses.append({"position": pos.label, "symbol": pos.symbol, "bullish": pos.bullish,
+                                 "error": failed_check(e, now)})
                 continue
             lines = []
             for d in drawings(pos.symbol):

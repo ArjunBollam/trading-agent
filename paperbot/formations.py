@@ -516,6 +516,12 @@ def _trend(b: list[Bar], k: int, move: float) -> int:
     return 1 if d >= move else -1 if d <= -move else 0
 
 
+def move_into(bars: list[Bar], atr: float, cfg: ScanConfig) -> int:
+    """The move into the last candle, as the one-candle patterns judge it (+1 a rise, -1 a decline, 0 neither): for
+    other rules that name a candle (patterns.py's reversal candles at a level), so a name never contradicts these."""
+    return _trend(bars, 1, cfg.candle_trend_atr * atr)
+
+
 class _Shape:
     """Size tests relative to the recent bars."""
 

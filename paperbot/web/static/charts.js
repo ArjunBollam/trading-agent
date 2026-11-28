@@ -621,20 +621,21 @@ function ctPaintOverlays(v) {
   if (!CT_CANDLE_LIKE.has(d.type) && !["line", "area", "baseline"].includes(d.type)) { v.labels.set([], [], []); return; }
   const bars = d.bars;
   const byTime = new Map(bars.map((b) => [b[0], b]));
-  const shown = [];
-  for (const id of ["qqe", "sr", "sqz"]) if (p.ov[id] && ov[id]) shown.push(...OVERLAYS[id].signals(ov).filter((s) => byTime.has(s.t)));
+  const signals = [];
+  for (const id of ["qqe", "sr", "sqz"]) if (p.ov[id] && ov[id]) signals.push(...OVERLAYS[id].signals(ov).filter((s) => byTime.has(s.t)));
   const candles = p.ov.candles && ov.candles ? ctCandleLabels(ov.candles, byTime) : { labels: [], notes: [] };
-  shown.push(...candles.labels, ...ctdStageLabels(v, byTime), ...ctgLabels(v));
+  // line marks and the guard's events: one label per candle and side, however many lines that candle crossed
+  const marks = [...ctGroupMarks(ctdStageLabels(v, byTime)), ...ctGroupMarks(ctgLabels(v))];
   const used = new Map();
-  const labels = shown.sort((a, b) => a.t - b.t).map((s) => {
+  const labels = [...signals, ...candles.labels, ...marks].sort((a, b) => a.t - b.t).map((s) => {
     const below = s.side === "long";
     const at = `${s.t}|${below}`;
     const room = used.get(at) ?? 2;
     used.set(at, room + LABEL_HEIGHT);
     return { t: s.t, price: byTime.get(s.t)[below ? 3 : 2], below, name: s.name, color: s.color, room, compact: !!s.compact };
   });
-  v.notes = new Map();
-  for (const s of [...shown.filter((x) => !x.compact), ...candles.notes]) v.notes.set(s.t, [...(v.notes.get(s.t) || []), s]);
+  v.notes = new Map(); // the hover: every signal, line mark and guard event on the candle, each on its own line
+  for (const s of [...signals, ...marks.flatMap((m) => m.each), ...candles.notes]) v.notes.set(s.t, [...(v.notes.get(s.t) || []), s]);
   let smc = { lines: [], boxes: [] };
   if (p.ov.smc && ov.smc) {
     const was = showOverlay.smc;
@@ -757,7 +758,18 @@ function ctSyncToolbar() {
   $("#ct-layout").value = String(CT.layout);
   $("#ct-study-count").textContent = p.studies.length;
   for (const box of $$("#ct-draw input[data-ov]")) box.checked = !!p.ov[box.dataset.ov];
+  $("#ct-candles-switch").checked = !!p.ov.candles;
   ctTypeOptions();
+}
+
+// draw or hide overlay k on chart i after its switch changed: repaint if the chart already has it, else fetch it
+function ctShowOverlay(i, k) {
+  const v = CT.views[i];
+  if (!v) return;
+  if (v.data && (["vpvr", "stages", "positions"].includes(k) || (k === "smc" && v.data.overlays?.smc) || (["qqe", "sr", "sqz", "candles"].includes(k) && v.data.overlays?.[k]))) {
+    ctPaintOverlays(v); v.profiles?.update(); ctdPositions(v); return;
+  }
+  ctLoad(i, { keepView: true });
 }
 
 function ctTypeOptions() {
@@ -819,11 +831,19 @@ function ctWireToolbar() {
     const p = ctActive();
     p.ov = { ...p.ov, [k]: e.target.checked };
     ctSave();
-    const v = CT.views[CT.active];
-    if ((["vpvr", "stages", "positions"].includes(k) || (k === "smc" && v?.data?.overlays?.smc) || (["qqe", "sr", "sqz", "candles"].includes(k) && v?.data?.overlays?.[k])) && v?.data) {
-      ctPaintOverlays(v); v.profiles?.update(); ctdPositions(v); return; // already loaded: just draw or hide it
-    }
-    ctLoad(CT.active, { keepView: true });
+    if (k === "candles") $("#ct-candles-switch").checked = e.target.checked;
+    ctShowOverlay(CT.active, k);
+  });
+  // the toolbar's Candle patterns switch: every chart at once, including ones a bigger layout would show
+  $("#ct-candles-switch").addEventListener("change", (e) => {
+    const on = e.target.checked;
+    $("#ct-draw input[data-ov=candles]").checked = on;
+    CT.panels.forEach((p, i) => {
+      if (!!p.ov.candles === on) return;
+      p.ov = { ...p.ov, candles: on };
+      if (i < CT.layout) ctShowOverlay(i, "candles");
+    });
+    ctSave();
   });
   $("#ct-layout").addEventListener("change", () => {
     CT.layout = Number($("#ct-layout").value);
@@ -1651,32 +1671,27 @@ function ctdStageLabels(v, byTime) {
       const up = s.side === "up";
       const name = s.stage === "broken" ? `Break ${up ? "↑" : "↓"}` : s.stage === "confirmed" ? "Retest held" : "Retest failed";
       const color = s.stage === "broken" ? "#ff9800" : s.stage === "confirmed" ? (up ? "#089981" : "#f23645") : "#787b86";
-      out.push({ t: s.x, side: up ? "long" : "short", name, color, text: s.text, source: "line" });
+      const rank = s.stage === "broken" ? 0 : s.stage === "confirmed" ? 2 : 1;
+      out.push({ t: s.x, side: up ? "long" : "short", name, color, text: s.text, source: "line", rank });
     }
   }
   return out;
 }
 
-// a crossing alert on every line of this chart's symbol that doesn't have one yet (1-minute candles, to the phone)
-async function ctdAlertAll() {
-  const p = ctActive(), sym = p.symbol;
-  const lines = ctdLines(sym);
-  if (!ctdTicker(sym) || !lines.length) { toast("No lines on this symbol yet: draw some first", true); return; }
-  let have;
-  try { have = new Set((await api("/api/alerts")).alerts.map((a) => a.name)); } catch (e) { toast(e.message, true); return; }
-  let made = 0;
-  for (const line of lines) {
-    const name = `${sym} crosses ${ctdLabel(line)}`;
-    if (have.has(name)) continue;
-    try {
-      await api("/api/alerts", { body: { name, symbols: [sym], tf: "1m", trigger: "bar", phone: true,
-        session: p.session === "24h" || line.clock === "24h" ? "24h" : "ext",
-        conditions: [{ left: { kind: "price" }, op: "crosses", right: { kind: "line", symbol: sym, line } }] } });
-      made++;
-    } catch (e) { toast(`${ctdLabel(line)}: ${e.message}`, true); }
+// marks on the same candle and side as one label (a close through three lines is one candle, not three signals): the
+// most important one's name, "×3" when they're all that, "+2" for marks of other kinds. `each` keeps every mark for
+// the hover, which lists them all with their own lines and prices.
+function ctGroupMarks(marks) {
+  const groups = new Map();
+  for (const m of marks) {
+    const k = `${m.t}|${m.side}`;
+    groups.set(k, [...(groups.get(k) || []), m]);
   }
-  toast(made ? `${made} crossing alert${made === 1 ? "" : "s"} set: your phone gets one when price crosses a line` : "Every line already has a crossing alert");
-  if (activeTab() === "alerts") alLoad();
+  return [...groups.values()].map((each) => {
+    each.sort((a, b) => a.rank - b.rank);
+    const top = each[0], same = each.filter((m) => m.name === top.name).length, other = each.length - same;
+    return { ...top, name: top.name + (same > 1 ? ` ×${same}` : "") + (other ? ` +${other}` : ""), each };
+  });
 }
 
 /* ---------- the position guard (paperbot/guard.py): your positions against the lines, on the chart ---------- */
@@ -1692,10 +1707,17 @@ const CTG_LOOK = {
 // the banner's colour and badge for the rule's verdict on each position (paperbot/guard.py verdict())
 const CTG_VERDICT = { hold: ["HOLD", "hold"], exit: ["EXIT", "exit"], no_floor: ["NO FLOOR", ""], none: ["…", ""] };
 
-// the guard's events for this chart's symbol, as labels on the candle each happened on
+// the guard's events for this chart's symbol, as labels on the candle each happened on. The guard judges 1-minute
+// closes, so on any other interval the label says "1m": a 5-minute candle can hold a 1-minute EXIT and, minutes later,
+// a 1-minute "With you" (the hover gives each one's minute).
+// Up to 15-minute candles only (and tick or range charts): a day's 1-minute events on one daily candle read
+// "1m EXIT ×10 +6", noise rather than a call. The positions card and the phone carry the guard's verdict on any chart.
+const CTG_MAX_SECONDS = 900;
 function ctgLabels(v) {
   const g = CT.guard, d = v.data, sym = v.panel.symbol;
   if (!g || !d || d.synthetic || !d.bars.length) return [];
+  if (d.seconds ? d.seconds > CTG_MAX_SECONDS : !d.intraday) return [];
+  const kinds = Object.keys(CTG_LOOK), tag = d.tf === "1m" ? "" : "1m ";
   const out = [];
   for (const e of g.events || []) {
     const look = CTG_LOOK[e.kind];
@@ -1703,7 +1725,8 @@ function ctgLabels(v) {
     let k = -1; // the candle that holds the event's 1-minute candle
     for (let i = d.bars.length - 1; i >= 0; i--) if (d.bars[i][7] <= e.t) { k = i; break; }
     if (k < 0 || (d.seconds && e.t >= d.bars[k][7] + d.seconds)) continue;
-    out.push({ t: d.bars[k][0], side: look.side, name: look.name, color: look.color, text: e.text, source: "guard" });
+    out.push({ t: d.bars[k][0], side: look.side, name: tag + look.name, color: look.color, text: e.text, source: "guard",
+      rank: kinds.indexOf(e.kind) });
   }
   return out;
 }
@@ -1727,9 +1750,11 @@ function ctgCard() {
   const recent = (g.events || []).find((e) => CTG_LOOK[e.kind] && e.kind !== "hold" && now - e.t < 900);
   const lastHold = (g.events || []).find((e) => e.kind === "hold");
   el.innerHTML = `<div class="ct-guard-head"><b>Your positions</b>` +
-      (g.updated ? `<span class="muted">checked ${esc(etTime(new Date(g.updated)))} ET</span>` : "") + `</div>` +
+      (g.updated ? `<span class="muted">${mine.every((p) => p.error != null) ? "tried" : "checked"} ${esc(etTime(new Date(g.updated)))} ET</span>` : "") + `</div>` +
     mine.map((p) => {
-      if (p.error) return `<div class="ct-gpos" data-sym="${esc(p.symbol)}"><b>${esc(p.position)}</b><div class="err-text">${esc(p.error)}</div></div>`;
+      // a pass that couldn't get candles has no line status to show: say so (an empty message is still a failure)
+      if (p.error != null) return `<div class="ct-gpos" data-sym="${esc(p.symbol)}"><b>${esc(p.position)}</b><div class="err-text">${
+        esc(p.error || "Not checked: couldn't get 1-minute candles (no connection?). No HOLD or EXIT call until they come back.")}</div></div>`;
       const v = p.verdict, look = v ? (CTG_VERDICT[v.kind] || [v.kind, ""]) : null;
       const tone = !v ? "" : v.kind === "hold" && v.near ? "near" : look[1];
       return `<div class="ct-gpos ${tone}" data-sym="${esc(p.symbol)}" title="${esc(v?.text || "")}">` +
@@ -1769,16 +1794,22 @@ function ctgClaudeSymbols(mine) {
   for (const sym of [...new Set(mine.map((p) => p.symbol))]) {
     const read = c.symbols?.[sym];
     if (!read) continue;
-    if (read.patterns?.length) out += `<div class="ct-ai-more"><b>${esc(sym)} patterns:</b> ` + read.patterns.map((x) =>
+    const when = read.at ? ` <span class="muted">(AI read ${esc(etTime(new Date(read.at)))} ET)</span>` : ""; // reads can be hours old
+    if (read.patterns?.length) out += `<div class="ct-ai-more"><b>${esc(sym)} patterns</b>${when}: ` + read.patterns.map((x) =>
       `${esc(x.name)} <span class="muted">${esc(x.from)}–${esc(x.to)}</span>: ${esc(x.meaning)}`).join("; ") + `</div>`;
-    if (read.watch?.length) out += `<div class="ct-ai-more"><b>Watch:</b> ` + read.watch.map((x) =>
-      `<b>${num(x.price)}</b> ${esc(x.why)}`).join("; ") + `</div>`;
+    // the AI names the price and what it is; where price is against it comes from the guard's last close, not the AI.
+    // Older reads carried the AI's own words on what crossing it meant instead: not shown, they could contradict the trade.
+    const last = mine.find((p) => p.symbol === sym && p.price != null)?.price;
+    const named = (read.watch || []).filter((x) => x.what);
+    if (named.length) out += `<div class="ct-ai-more"><b>${esc(sym)} watch</b>${when}: ` + named.map((x) =>
+      `<b>${num(x.price)}</b> ${esc(x.what)}` + (last == null ? ""
+        : ` <span class="muted">(price ${last === x.price ? "at it" : `${num(Math.abs(last - x.price))} ${last > x.price ? "above" : "below"}`})</span>`)).join("; ") + `</div>`;
   }
   const s = c.spend || {};
   const bits = [];
   if (c.status) bits.push(`<span class="err-text">${esc(c.status)}</span>`);
   const by = Object.values(c.symbols || {})[0];
-  if (s.reads) bits.push(`AI reads today: ${s.reads}` + (by?.free ? ` (free on ${esc(by.by)})` : `, about $${Number(s.usd).toFixed(2)}`));
+  if (s.reads && s.day === reportDay()) bits.push(`AI reads today: ${s.reads}` + (by?.free ? ` (free on ${esc(by.by)})` : `, about $${Number(s.usd).toFixed(2)}`));
   const dropped = Object.values(c.symbols || {}).reduce((n, r) => n + (r.dropped || 0), 0);
   if (dropped) bits.push(`${dropped} point${dropped === 1 ? "" : "s"} dropped: they didn't check out against the candles`);
   return out + (bits.length ? `<div class="muted">${bits.join(" · ")}</div>` : "");
@@ -1937,7 +1968,6 @@ function ctdWireTools() {
     alPrefill({ symbols: [s.sym], tf: /^\d+m$|^\d+h$|^1D$/.test(tf) ? tf : "5m", line: { ...line } });
   });
   $("#ct-risk-open").addEventListener("click", ctdRiskOpen);
-  $("#ct-all-alerts").addEventListener("click", ctdAlertAll);
   $("#ct-risk-close").addEventListener("click", () => $("#ct-risk").close());
   $("#ct-risk-form").addEventListener("input", (e) => {
     if (e.target.id === "rk-side" || e.target.id === "rk-entry") ctdRiskStop();

@@ -374,19 +374,23 @@ def analyze(symbol: str, bars: list[Bar], day: date, cfg: ScanConfig, daily: lis
     body = abs(last.c - last.o)
     upper_wick, lower_wick = last.h - max(last.c, last.o), min(last.c, last.o) - last.l
     big_enough = a > 0 and (last.h - last.l) >= 0.5 * a
+    # the move into the candle, judged as the candlestick group judges it: after a rise, a long lower wick is a hanging
+    # man (formations finds it), not a hammer; after a decline, a long upper wick is an inverted hammer, not a shooting
+    # star. Without this one candle could carry both names, one buy and one sell.
+    into = formations.move_into(bars, a, cfg)
     if near_sup:
         lv = min(near_sup, key=lambda x: abs(x.price - last.l))
         where = f"{'at' if last.l <= lv.price else 'near'} the {lv.name} {lv.price:.2f}"
         if prev.c < prev.o and last.c > last.o and last.o <= prev.c and last.c >= prev.o:
             add("bullish_engulfing", "buy", f"green bar engulfed the prior red bar {where}")
-        elif big_enough and body > 0 and lower_wick >= 2 * body and upper_wick <= body:
+        elif into <= 0 and big_enough and body > 0 and lower_wick >= 2 * body and upper_wick <= body:
             add("hammer", "buy", f"long lower wick {where}: buyers stepped in")
     if near_res:
         lv = min(near_res, key=lambda x: abs(x.price - last.h))
         where = f"{'at' if last.h >= lv.price else 'near'} the {lv.name} {lv.price:.2f}"
         if prev.c > prev.o and last.c < last.o and last.o >= prev.c and last.c <= prev.o:
             add("bearish_engulfing", "sell", f"red bar engulfed the prior green bar {where}")
-        elif big_enough and body > 0 and upper_wick >= 2 * body and lower_wick <= body:
+        elif into >= 0 and big_enough and body > 0 and upper_wick >= 2 * body and lower_wick <= body:
             add("shooting_star", "sell", f"long upper wick {where}: sellers stepped in")
 
     # Chart, candlestick and Fibonacci patterns. A classic pattern's breakout on light volume is weak.

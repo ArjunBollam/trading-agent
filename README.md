@@ -52,7 +52,7 @@ the order-flow panel underneath: every candle's delta (bars) and the session's c
 - **Any LLM, with automatic fallback.** Claude, Grok, Groq, Gemini or OpenRouter. When one model
   hits its rate limit or daily token budget, the next one answers.
 - **Built to be trusted.** Kill switches, a daily loss limit, runaway-order protection, a journal
-  of every decision, order and fill, and 507 tests that run against a fake broker and scripted AI
+  of every decision, order and fill, and 510 tests that run against a fake broker and scripted AI
   replies.
 
 **Tech:** Python 3.13 · LangGraph · Anthropic and OpenAI-compatible APIs · Alpaca API ·
@@ -420,7 +420,7 @@ The signals ([patterns.py](paperbot/patterns.py)), on completed 5-minute bars on
 | Trend | EMA 9/21 cross, MACD (12, 26, 9) signal-line cross |
 | Bollinger (20, 2) | close back inside a band; a squeeze that breaks out |
 | Support / resistance | a test that held, and breakouts and breakdowns with a volume check. Levels: prior-day high, low and close, classic pivots (R1/R2, S1/S2), the 15-minute opening range, and the high and low of day |
-| Candles | bullish or bearish engulfing, hammer, shooting star, only at a support or resistance (VWAP included) |
+| Candles | bullish or bearish engulfing, hammer, shooting star, only at a support or resistance (VWAP included). A hammer not after a rise and a shooting star not after a decline, judged as the candlestick patterns judge it: after a rise that wick is a hanging man, and one candle never gets both names |
 | Volume | a bar at 3x or more of the 20-bar average |
 | Daily | golden or death cross (50/200-day), new 52-week high or low |
 | Classic chart patterns | double top / bottom, triple top / bottom, head and shoulders and inverse (through the neckline); ascending, descending and symmetrical triangles, rising and falling wedges, channels up and down, rectangles (through either trendline); bull and bear flags and pennants (a 3-ATR pole, a pause, a break in the pole's direction). Drawn from swing highs and lows of 1 ATR or more over the last 120 bars; weak on light volume |
@@ -583,7 +583,8 @@ launchctl kickstart -k gui/$(id -u)/com.paperbot.audit
   1-minute candles); a visible-range profile; TPO (market profile letters by half hour, regular hours, with the point of
   control, value area, initial balance and single prints); and a volume footprint (volume sold at the bid and bought at
   the offer at each price, with delta and the busiest price, rows merged to stay readable as you zoom).
-- **Candle patterns** (Overlays menu, on by default; untick to hide them): engulfing, harami, hammer, shooting star,
+- **Candle patterns** (on by default; the **Candle patterns** switch in the toolbar hides or shows them on every chart
+  at once, and the Overlays menu does it for one chart): engulfing, harami, hammer, shooting star,
   marubozu, dark cloud cover and the rest of the scanner's candlestick group, on each closed candle of the chart you're
   looking at (a 1-minute chart's on 1-minute candles, a 5-minute chart's on 5-minute ones), found with the scanner's
   rules. Bullish ones go under the candle, bearish ones over it; where there's no room for a name, a small mark. Hover a
@@ -626,7 +627,8 @@ still holding; the stop goes just past the opposing line.
 - **Break and retest marks** on each line, on the chart's closed candles: "Break" where a candle closes through it, then
   "Retest held" where a later candle's wick comes back to the line (reaching it, or within a tenth of ATR) and closes on the
   broken side, or "Retest failed" where it closes back through. Hover a mark for what that candle did, with the prices.
-  Bar replay shows them as they happened.
+  A candle that crosses several lines gets one mark on each side, "Break ↓ ×2" (or "+1" for a mark of another kind);
+  the hover lists each line. Bar replay shows them as they happened.
 - **Alerts on a line** (select it, then Line alert): price crossing it (up, down or either way), or the break and retest,
   judged on closed candles, firing on the candle that confirms it with that candle's own description. An alert follows
   the line if you move it later.
@@ -643,11 +645,15 @@ still holding; the stop goes just past the opposing line.
     bigger-picture reasons, the last half hour's phone alerts and guard events, and each position with its P&L and the
     guard's verdict.
   - **What it answers:** for each position, whether the chart favors it, goes against it or is mixed. Each point is
-    tied to the candle that shows it. It also gives the patterns it sees and the prices that would change the read.
+    tied to the candle that shows it. It also gives the patterns it sees and the prices that would change the read:
+    each one only as a price from the data and what it is there ("1m down line from 13:13"). The card adds where price
+    is against it, from the guard's last close; the AI's own words on what crossing it means aren't kept, since one read
+    told a short that a break above a level "reinforces bearish bias".
   - **How it's checked:** a point is dropped if it cites a candle the AI wasn't given, gives a close that isn't that
     candle's close, or says "above" or "below" when its own numbers say otherwise. Groq's first live read said "closed
     726.57 below 726.31"; that point was dropped. Patterns between candles that aren't there, prices outside the day's
-    range, and positions you don't hold are dropped too. The page shows how many were dropped.
+    range, watch prices the data doesn't show, and positions you don't hold are dropped too. The page shows how many
+    were dropped.
   - **Where it shows:** under each position in the positions card, with today's reads. It goes to your phone when a
     position's lean changes (high priority when it turns against you) and in the guard's HOLD check-ins.
   - **Limits:** the AI is told to describe the chart, not to tell you to buy or sell. A new or replaced key in `.env`
@@ -680,7 +686,12 @@ still holding; the stop goes just past the opposing line.
     level, the P&L, and, on an option's last day, the time to the close (13:00 on half days, from the exchange calendar)
     and where price is against the strike.
 
-  Each event shows on the candle and in a banner over the chart that leads with the verdict.
+  Each event shows on the candle and in a banner over the chart that leads with the verdict. A candle that broke
+  three lines at once gets one label, "With you ×3", and "EXIT +2" when other events came with it; the hover lists each
+  with its line and price. On charts other than 1 minute the labels say "1m" ("1m EXIT"): the guard judges 1-minute
+  closes, so a 5-minute candle can hold a 1-minute EXIT and, minutes later, a 1-minute With you. They show on charts of
+  15 minutes or less: on a daily candle a day of them is noise (the card has the verdict on any chart). When a pass can't
+  get candles (no connection), the card says "Not checked" with the time, rather than a line status it doesn't have.
 
 Nothing here places an order: paperbot only paper trades on Alpaca, and never trades on Robinhood.
 

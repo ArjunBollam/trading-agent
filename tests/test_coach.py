@@ -50,7 +50,7 @@ def answer(lean="favors", candle="10:58", pattern=("10:40", "10:55"), watch=726.
                            "points": [{"side": "for", "text": "higher lows", "candle": candle},
                                       {"side": "against", "text": "under 727.80", "candle": ""}]}],
             "patterns": [{"name": "rising channel", "from": pattern[0], "to": pattern[1], "meaning": "trend up"}],
-            "watch": [{"price": watch, "why": "the up line"}]}
+            "watch": [{"price": watch, "what": "the up line"}]}
 
 
 def shown():
@@ -332,3 +332,17 @@ def test_a_point_its_own_numbers_contradict_is_dropped():
                                      {"side": "for", "text": f"closed {close:.2f} above {close - 1:.2f}", "candle": "10:59"}]
     clean, dropped = validate(odd, [POS["position"]], allowed, span)
     assert dropped == 1 and [x["side"] for x in clean["positions"][0]["points"]] == ["for"]
+
+
+def test_a_watch_price_keeps_only_what_it_is():
+    """The AI names a price from the data and what it is there. Its own words on what crossing it would mean are not
+    kept: one read told a short SPY that a break above 727.01 "reinforces bearish bias". A price the data doesn't show,
+    or one with no name, is dropped."""
+    text, allowed, span = shown()
+    ok = answer(watch=724.0)
+    ok["watch"] += [{"price": 739.99, "what": "made up"}, {"price": 724.0, "why": "breaks above: bearish"},
+                    {"price": 724.0, "what": "  "}]
+    clean, dropped = validate(ok, [POS["position"]], allowed, span, text)
+    assert "724.00" in text and "739.99" not in text
+    assert clean["watch"] == [{"price": 724.0, "what": "the up line"}] and dropped == 3
+    assert validate(ok, [POS["position"]], allowed, span)[0]["watch"][1] == {"price": 739.99, "what": "made up"}  # no text: no check

@@ -80,8 +80,8 @@
         <input type="color" id="ct-draw-color" value="#2962ff" title="The selected line's colour (and the next one's)">
         <button type="button" id="ct-draw-delete" title="Delete the selected line (or press Delete)" disabled>Delete line</button>
         <button type="button" id="ct-line-alert" title="An alert when price crosses the selected line, or breaks and retests it" disabled>Line alert</button>
-        <button type="button" id="ct-all-alerts" title="A phone alert when price crosses any line on this symbol (1-minute candles, checked every 15 seconds)">Alert all lines</button>
         <button type="button" id="ct-risk-open" title="How many shares or contracts for your account, risk and stop">Risk</button>
+        <label class="ct-switch" title="Candle pattern labels (engulfing, harami, marubozu...) on every chart on this page: flip it off to hide them all, on to bring them back. Overlays ▾ still turns them on or off for one chart."><input type="checkbox" id="ct-candles-switch" role="switch" aria-label="Candle patterns"> Candle patterns</label>
         <details id="ct-draw" class="ct-menu">
           <summary>Overlays ▾</summary>
           <div class="overlay-menu">
@@ -98,7 +98,7 @@
             <hr>
             <label title="Lines through 3 or more swing highs or lows that no candle's wick goes through"><input type="checkbox" data-ov="auto"> Auto trend lines</label>
             <label title="Each drawn line's break, retest and outcome, on closed candles"><input type="checkbox" data-ov="stages"> Break and retest marks</label>
-            <label title="Your Robinhood positions in this symbol (from the scanner): average cost, or the option's strike"><input type="checkbox" data-ov="positions"> Positions</label>
+            <label title="Your Robinhood positions in this symbol (from the scanner): average cost, or the option's strike, and the position guard's events (EXIT, With you...) on charts of 15 minutes or less"><input type="checkbox" data-ov="positions"> Positions</label>
           </div>
         </details>
         <select id="ct-layout" title="Charts on the page">

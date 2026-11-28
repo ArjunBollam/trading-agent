@@ -615,3 +615,33 @@ def test_a_vwap_touch_says_exactly_how_close_the_candle_came():
     assert _reached(700.10, 699.98, up=True) == "within 0.12 of VWAP 700.10 (high 699.98)"
     assert _reached(700.10, 700.05, up=False) == "VWAP 700.10 (low 700.05)"
     assert _reached(700.10, 700.25, up=False) == "within 0.15 of VWAP 700.10 (low 700.25)"
+
+
+def test_one_candle_never_gets_two_opposite_names():
+    """A small body with a long lower wick is a hammer after a decline and a hanging man after a rise, never both. The
+    reversal candle at a level (a long lower wick at support or VWAP) used to skip the move into it, so a candle after a
+    rise could read "Hammer" (buy) and "Hanging man" (sell) at once, as AAPL's 15:55 candle did on 2026-11-27; the
+    same for "Shooting star" and "Inverted hammer"."""
+    import random
+
+    twins = [("hammer", "hanging_man"), ("shooting_star", "inverted_hammer")]
+    seen = {k: 0 for pair in twins for k in pair}
+    for seed in range(40):
+        rnd = random.Random(seed)
+        today, p = [], 100.0
+        for i in range(60):
+            o = p
+            c = o + rnd.gauss(0, 0.25)
+            body = abs(c - o)
+            h = max(o, c) + abs(rnd.gauss(0, 0.12)) + (rnd.random() < 0.2) * 3 * body
+            lo = min(o, c) - abs(rnd.gauss(0, 0.12)) - (rnd.random() < 0.2) * 3 * body
+            today.append(Bar(at(TODAY, i), o, h, lo, c, 1000))
+            p = c
+        bars = prev_session() + today
+        for n in range(len(bars) - len(today) + 2, len(bars) + 1):
+            got = kinds(bars[:n])
+            for k in seen:
+                seen[k] += k in got
+            for a, b in twins:
+                assert not (a in got and b in got), f"seed {seed}, {bars[n - 1].t:%H:%M}: {a} and {b} on one candle"
+    assert all(seen.values()), seen  # each name still turns up where it's true
