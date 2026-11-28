@@ -470,7 +470,8 @@ function makeCard(sym) {
 
 class ChartLabels {
   constructor() {
-    this.items = []; // { t, price, below, name, color, room }: room is the space other things already take there
+    this.items = []; // { t, price, below, name, color, room, compact }: room is the space other things already take there;
+    // compact (candle patterns): drawn after the rest, newest first, and as a small mark where its name has no room
     this.lines = []; // { from, to, price, color, dash, text, above, width }: lines under the candles; no `to`: to the right edge
     this.boxes = []; // { from, to, top, bottom, fill, border, text, color }: zones under the candles
     const view = (zOrder, draw) => ({ zOrder: () => zOrder, renderer: () => ({ draw }) });
@@ -533,7 +534,8 @@ class ChartLabels {
       ctx.textBaseline = "middle";
       const ts = this.chart.timeScale();
       const placed = []; // the labels drawn so far, so the next one moves out of their way
-      for (const q of this.items) {
+      const order = [...this.items.filter((q) => !q.compact), ...this.items.filter((q) => q.compact).reverse()];
+      for (const q of order) {
         const x = ts.timeToCoordinate(q.t);
         const y = this.series.priceToCoordinate(q.price);
         if (x == null || y == null || x < -60 || x > mediaSize.width + 60) continue;
@@ -542,6 +544,14 @@ class ChartLabels {
         const tipY = q.below ? y + 3 + q.room : y - 3 - q.room;
         let top = q.below ? tipY + tip : tipY - tip - h;
         const clashes = () => placed.some((r) => x - w / 2 < r.x + r.w + 2 && r.x < x + w / 2 + 2 && top < r.y + h + 2 && r.y < top + h + 2);
+        if (q.compact && clashes()) { // no room for its name: a small mark on the candle instead of a pile of labels
+          ctx.fillStyle = q.color;
+          ctx.beginPath();
+          const d = q.below ? 6 : -6;
+          ctx.moveTo(x, tipY); ctx.lineTo(x - 3.5, tipY + d); ctx.lineTo(x + 3.5, tipY + d);
+          ctx.fill();
+          continue;
+        }
         for (let i = 0; i < 8 && clashes(); i++) top += q.below ? h + 3 : -(h + 3);
         top = Math.max(1, Math.min(mediaSize.height - h - 1, top));
         placed.push({ x: x - w / 2, y: top, w });

@@ -212,3 +212,58 @@ def test_random_walk_stays_quiet():
     bars = path(*pts, steps=3, wiggle=0.15)
     chart = hits(bars, chart_patterns)
     assert len(chart) <= len(bars) / 15  # a pattern every 15 bars at most, on noise
+
+
+def _random_candles(n: int, seed: int) -> list[Bar]:
+    rnd, bars, p = random.Random(seed), [], 100.0
+    for i in range(n):
+        o, c = p, p + rnd.gauss(0, 0.4)
+        bars.append(Bar(T0 + timedelta(minutes=5 * i), o, max(o, c) + abs(rnd.gauss(0, 0.2)),
+                        min(o, c) - abs(rnd.gauss(0, 0.2)), c, 1000))
+        p = c
+    return bars
+
+
+def test_candle_patterns_by_candle_are_what_the_scanner_finds_on_each():
+    from paperbot.formations import SWING_SIGNALS, candles_by_bar
+
+    bars = _random_candles(300, 7)
+    quiet = set(SC.log_only_patterns) | SWING_SIGNALS
+    want = []
+    for end in range(12, len(bars) + 1):  # the scanner, as each candle closes: every pattern, the candlestick ones kept
+        b = bars[:end]
+        want += [(end - 1, k, side) for k, side, _, _, _ in find(b, atr(b[-30:]) or 0.0, SC) if k in CANDLES and k not in quiet]
+    got = candles_by_bar(bars, SC)
+    assert [(i, k, side) for i, k, side, _ in got] == want and len(got) > 20
+    assert {"bullish_engulfing", "bearish_engulfing"} <= {k for _, k, _, _ in got}
+    assert all(detail == CANDLES[k][1] or detail.startswith(CANDLES[k][1]) for _, k, _, detail in got)
+    # a candle still forming isn't judged; turned-off patterns and a turned-off group aren't found
+    assert all(i < len(bars) - 1 for i, *_ in candles_by_bar(bars, SC, closed=len(bars) - 1))
+    off = SC.model_copy(update={"disabled_patterns": ["bullish_engulfing"]})
+    assert "bullish_engulfing" not in {k for _, k, _, _ in candles_by_bar(bars, off)}
+    assert candles_by_bar(bars, SC.model_copy(update={"pattern_groups": ["classic"]})) == []
+
+
+def test_candle_patterns_by_candle_remember_closed_candles_but_not_the_newest():
+    from paperbot.formations import candles_by_bar
+
+    bars = _random_candles(200, 3)
+    memo: dict = {}
+    first = candles_by_bar(bars, SC, memo=memo)
+    assert candles_by_bar(bars, SC, memo=memo) == first and len(memo) == len(bars) - 11
+    oldest = next(iter(memo))
+    memo[oldest] = [("hammer", "buy", "from the memo")]  # an old candle's answer is taken from the memo...
+    assert (11, "hammer", "buy", "from the memo") in candles_by_bar(bars, SC, memo=memo)
+    # ...but the newest are worked out again: the data feed can still correct a recent minute
+    memo = {}
+    candles_by_bar(bars, SC, memo=memo)
+    fixed = list(bars)
+    b = fixed[-5]
+    fixed[-5] = Bar(b.t, b.o, b.h + 1.5, b.l, b.h + 1.4, b.v)
+    assert candles_by_bar(fixed, SC, memo=memo) == candles_by_bar(fixed, SC)
+    for k in memo:
+        memo[k] = [("hammer", "buy", "from the memo")]
+    got = candles_by_bar(bars, SC, memo=memo)
+    real = candles_by_bar(bars, SC)
+    assert {i for i, *_, d in got if d == "from the memo"} == set(range(11, len(bars) - 60))
+    assert [x for x in got if x[0] >= len(bars) - 60] == [x for x in real if x[0] >= len(bars) - 60]

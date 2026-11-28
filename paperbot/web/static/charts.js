@@ -21,7 +21,8 @@ const CT = {
 
 function ctPanel(symbol) {
   return { symbol, tf: "5m", type: "candles", ext: true, session: "ext", studies: [], sessions: null, box: null, reversal: 3, lines: 3, hl: false,
-    ov: { qqe: false, sr: false, sqz: false, smc: false, profile: false, vpvr: false, tpo: false, footprint: false, auto: false, stages: true, positions: true } };
+    ov: { qqe: false, sr: false, sqz: false, smc: false, candles: true, profile: false, vpvr: false, tpo: false, footprint: false, auto: false,
+      stages: true, positions: true } };
 }
 
 function ctLoadState() {
@@ -64,7 +65,7 @@ function ctRequest(p, extra = {}) {
     symbol: p.symbol, tf: p.tf, type: p.type, ext: p.session !== "rth", session: p.session, sessions: p.sessions, box: p.box,
     reversal: p.reversal, lines: p.lines,
     high_low: p.hl, profile: p.ov.profile, tpo: p.ov.tpo, footprint: p.ov.footprint, auto_lines: !!p.ov.auto,
-    overlays: { qqe: p.ov.qqe, sr: p.ov.sr, sqz: p.ov.sqz, smc: p.ov.smc },
+    overlays: { qqe: p.ov.qqe, sr: p.ov.sr, sqz: p.ov.sqz, smc: p.ov.smc, candles: p.ov.candles },
     studies: p.studies.map((s) => ({ id: s.id, type: s.type, inputs: s.inputs })), ...extra,
   };
 }
@@ -589,7 +590,30 @@ function ctFill(v, keepView) {
   ctLegend(v);
 }
 
-// QQE, S/R breaks, squeeze and smart money, drawn as on the dashboard (app.js OVERLAYS, smcShapes)
+// candlestick patterns on this chart's own closed candles (paperbot/formations.py, with the scanner's rules), bullish
+// under the candle and bearish over it: one label per candle and side, the first pattern's name and "+1" for each other
+// one; where there's no room for a name, a small mark (hover the candle for every pattern on it and what it means)
+const CT_CANDLE_COLORS = { long: "#26a69a", short: "#ef5350" };
+
+function ctCandleLabels(list, byTime) {
+  const at = new Map();
+  for (const c of list) {
+    if (!byTime.has(c.t)) continue;
+    const k = `${c.t}|${c.side}`;
+    if (!at.has(k)) at.set(k, []);
+    at.get(k).push(c);
+  }
+  const labels = [], notes = [];
+  for (const group of at.values()) {
+    const c = group[0], color = CT_CANDLE_COLORS[c.side];
+    const name = c.name.length > 18 ? c.name.slice(0, 17) + "…" : c.name;
+    labels.push({ t: c.t, side: c.side, name: name + (group.length > 1 ? ` +${group.length - 1}` : ""), color, compact: true });
+    for (const x of group) notes.push({ t: x.t, side: x.side, name: x.name, color, text: x.text });
+  }
+  return { labels, notes };
+}
+
+// QQE, S/R breaks, squeeze and smart money, drawn as on the dashboard (app.js OVERLAYS, smcShapes), and candle patterns
 function ctPaintOverlays(v) {
   const d = v.data, p = v.panel;
   if (!v.labels) return;
@@ -599,17 +623,18 @@ function ctPaintOverlays(v) {
   const byTime = new Map(bars.map((b) => [b[0], b]));
   const shown = [];
   for (const id of ["qqe", "sr", "sqz"]) if (p.ov[id] && ov[id]) shown.push(...OVERLAYS[id].signals(ov).filter((s) => byTime.has(s.t)));
-  shown.push(...ctdStageLabels(v, byTime), ...ctgLabels(v));
+  const candles = p.ov.candles && ov.candles ? ctCandleLabels(ov.candles, byTime) : { labels: [], notes: [] };
+  shown.push(...candles.labels, ...ctdStageLabels(v, byTime), ...ctgLabels(v));
   const used = new Map();
   const labels = shown.sort((a, b) => a.t - b.t).map((s) => {
     const below = s.side === "long";
     const at = `${s.t}|${below}`;
     const room = used.get(at) ?? 2;
     used.set(at, room + LABEL_HEIGHT);
-    return { t: s.t, price: byTime.get(s.t)[below ? 3 : 2], below, name: s.name, color: s.color, room };
+    return { t: s.t, price: byTime.get(s.t)[below ? 3 : 2], below, name: s.name, color: s.color, room, compact: !!s.compact };
   });
   v.notes = new Map();
-  for (const s of shown) v.notes.set(s.t, [...(v.notes.get(s.t) || []), s]);
+  for (const s of [...shown.filter((x) => !x.compact), ...candles.notes]) v.notes.set(s.t, [...(v.notes.get(s.t) || []), s]);
   let smc = { lines: [], boxes: [] };
   if (p.ov.smc && ov.smc) {
     const was = showOverlay.smc;
@@ -795,7 +820,7 @@ function ctWireToolbar() {
     p.ov = { ...p.ov, [k]: e.target.checked };
     ctSave();
     const v = CT.views[CT.active];
-    if ((["vpvr", "stages", "positions"].includes(k) || (k === "smc" && v?.data?.overlays?.smc) || (["qqe", "sr", "sqz"].includes(k) && v?.data?.overlays?.[k])) && v?.data) {
+    if ((["vpvr", "stages", "positions"].includes(k) || (k === "smc" && v?.data?.overlays?.smc) || (["qqe", "sr", "sqz", "candles"].includes(k) && v?.data?.overlays?.[k])) && v?.data) {
       ctPaintOverlays(v); v.profiles?.update(); ctdPositions(v); return; // already loaded: just draw or hide it
     }
     ctLoad(CT.active, { keepView: true });

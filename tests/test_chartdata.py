@@ -331,3 +331,55 @@ def test_chart_signals_come_from_regular_hours_like_the_dashboard(cfg):
     assert any("regular-hours candles" in n for n in night["notes"])
     daily = build(cfg, tf="1D", overlays={"qqe": True})
     assert not any("regular-hours candles" in n for n in daily["notes"])
+
+
+class NoisyMarket(FakeMarket):
+    """The same wave with uneven candles, so candlestick patterns form."""
+
+    def minutes(self, symbol, sessions=1):
+        import random
+
+        bars, _ = super().minutes(symbol, sessions)
+        rnd, out = random.Random(3), []
+        for b in bars:
+            o, c = b.o + rnd.gauss(0, 0.3), b.c + rnd.gauss(0, 0.3)
+            out.append(Bar(b.t, o, max(o, c) + abs(rnd.gauss(0, 0.15)), min(o, c) - abs(rnd.gauss(0, 0.15)), c, b.v))
+        return out, None
+
+
+def test_candle_patterns_are_marked_on_the_charts_own_closed_candles(cfg):
+    from paperbot.formations import CANDLES, candles_by_bar
+
+    now = datetime(2026, 11, 25, 12, 2, 30, tzinfo=TZ)  # the 12:00 five-minute candle is still forming
+    assert chartdata.ChartRequest.from_json({"symbol": "SPY", "overlays": {"candles": True}}).overlays["candles"] is True
+    for tf in ("5m", "1m"):
+        r = build(cfg, NoisyMarket(now), now, tf=tf, sessions=2, overlays={"candles": True})
+        bars = [Bar(datetime.fromtimestamp(b[7], TZ), b[1], b[2], b[3], b[4], b[5]) for b in r["bars"]]
+        marks = r["overlays"]["candles"]
+        closed = len(bars) - 1 if tf == "5m" else len(bars)  # the 12:01 one-minute candle closed at 12:02
+        want = [(int(bars[i].t.timestamp()), k, "long" if side == "buy" else "short", CANDLES[k][0], detail)
+                for i, k, side, detail in candles_by_bar(bars, cfg.scan, closed)]
+        assert [(m["t"], m["kind"], m["side"], m["name"], m["text"]) for m in marks] == want and len(marks) > 10
+        assert not {m["kind"] for m in marks} & set(cfg.scan.log_only_patterns)  # no doji or spinning tops
+        if tf == "5m":
+            assert marks[-1]["t"] < int(datetime(2026, 11, 25, 12, 0, tzinfo=TZ).timestamp())
+        again = build(cfg, NoisyMarket(now), now, tf=tf, sessions=2, overlays={"candles": True})
+        assert again["overlays"]["candles"] == marks  # the second time from the memo, the same
+    assert "candles" not in build(cfg, NoisyMarket(now), now, tf="5m")["overlays"]  # the switch is off
+    heikin = build(cfg, NoisyMarket(now), now, tf="5m", type="heikin", overlays={"candles": True})
+    assert "candles" not in heikin["overlays"] and any("Heikin Ashi" in n for n in heikin["notes"])
+    assert "candles" not in build(cfg, NoisyMarket(now), now, tf="5m", type="renko", overlays={"candles": True})["overlays"]
+    off = cfg.scan.model_copy(update={"pattern_groups": ["classic", "fibonacci"]})
+    r = chartdata.build(NoisyMarket(now), off, TZ, chartdata.ChartRequest.from_json(
+        {"symbol": "SPY", "tf": "5m", "overlays": {"candles": True}}), now)
+    assert r["overlays"]["candles"] == []  # the candlestick group is off on the Patterns page
+    days = [Bar(datetime(2026, 11, d, tzinfo=TZ), 700, 701, 699, 700.5, 1e6) for d in (24, 25)]
+    assert chartdata.closed_count(days, ch_interval("1D"), now) == 1  # today's daily candle closes at 16:00
+    assert chartdata.closed_count(days, ch_interval("1D"), now.replace(hour=16, minute=5)) == 2
+    assert chartdata.closed_count(days, ch_interval("1W"), now) == 1  # a week counts once the next one starts
+
+
+def ch_interval(tf):
+    from paperbot import charting as ch
+
+    return ch.parse_interval(tf)

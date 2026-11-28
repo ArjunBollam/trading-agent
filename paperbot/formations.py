@@ -743,6 +743,53 @@ def _zigzag_steps(bars: list[Bar], atr: float, cfg: ScanConfig) -> list[Hit]:
 def candle_patterns(bars: list[Bar], atr: float, cfg: ScanConfig) -> list[Hit]:
     if len(bars) < 12 or atr <= 0:
         return []
+    return _candlesticks(bars, atr, cfg) + _fractals(bars) + _zigzag_steps(bars, atr, cfg)
+
+
+CANDLE_WINDOW = 30  # candles a candlestick pattern is judged on: the scanner's ATR window (the patterns look 15 back at most)
+# in the candlestick group but not shapes of candles: swing points and the zigzag's steps (not marked on the Charts tab)
+SWING_SIGNALS = {"williams_fractal_high", "williams_fractal_low", "zigzag_step_up", "zigzag_step_down"}
+
+
+def candles_at(window: list[Bar], cfg: ScanConfig) -> list[tuple[str, str, str]]:
+    """The candlestick patterns completed by the last of these candles, as the scanner finds them: the same rules and
+    the same ATR (of these candles, CANDLE_WINDOW at most). (kind, side, what it is). Patterns turned off
+    (scan.disabled_patterns) or only logged (scan.log_only_patterns: doji, spinning tops) are left out, and all of them
+    if the candlestick group is off."""
+    from .features import atr as true_range
+
+    window = window[-CANDLE_WINDOW:]
+    a = true_range(window) or 0.0
+    if "candlestick" not in cfg.pattern_groups or len(window) < 12 or a <= 0:
+        return []
+    off = set(cfg.disabled_patterns) | set(cfg.log_only_patterns)
+    return [(k, side, detail) for k, side, detail, _, _ in _candlesticks(window, a, cfg) if k not in off]
+
+
+def candles_by_bar(bars: list[Bar], cfg: ScanConfig, closed: int | None = None, memo: dict | None = None,
+                   fresh: int = 60) -> list[tuple[int, str, str, str]]:
+    """The candlestick patterns completed on each of the first `closed` candles (all of them by default), each judged on
+    that candle and the 29 before it (candles_at). (index, kind, side, what it is), oldest first.
+    `memo` keeps each candle's answer between calls (a chart is redrawn every few seconds, and a closed candle's patterns
+    don't change); the newest `fresh` candles are always worked out again, since the newest minutes can still be
+    corrected by the data feed."""
+    end = len(bars) if closed is None else min(closed, len(bars))
+    out: list[tuple[int, str, str, str]] = []
+    kept: dict = {}
+    for i in range(11, end):
+        window = bars[max(0, i + 1 - CANDLE_WINDOW):i + 1]
+        key = (window[0].t, window[-1])
+        hits = memo[key] if memo is not None and i < end - fresh and key in memo else candles_at(window, cfg)
+        kept[key] = hits
+        out += [(i, k, side, detail) for k, side, detail in hits]
+    if memo is not None:
+        memo.clear()
+        memo.update(kept)
+    return out
+
+
+def _candlesticks(bars: list[Bar], atr: float, cfg: ScanConfig) -> list[Hit]:
+    """The candlestick patterns (CANDLES) completed by the last bar."""
     move = cfg.candle_trend_atr * atr
     found: list[tuple[str, str]] = [(k, "buy") for k in _bullish_candles(bars, atr, move)]
     found += [(m, "sell") for k in _bullish_candles(mirror(bars), atr, move) if (m := _CANDLE_MIRROR[k])]
@@ -756,7 +803,7 @@ def candle_patterns(bars: list[Bar], atr: float, cfg: ScanConfig) -> list[Hit]:
         for k in _neutral_candles(bars, atr):  # indecision against the move so far
             out.append((k, "sell" if trend > 0 else "buy", f"{CANDLES[k][1]}, after a {'rise' if trend > 0 else 'decline'}",
                         False, None))
-    return out + _fractals(bars) + _zigzag_steps(bars, atr, cfg)
+    return out
 
 
 # --- Fibonacci ----------------------------------------------------------------------------------

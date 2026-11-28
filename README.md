@@ -52,7 +52,7 @@ the order-flow panel underneath: every candle's delta (bars) and the session's c
 - **Any LLM, with automatic fallback.** Claude, Grok, Groq, Gemini or OpenRouter. When one model
   hits its rate limit or daily token budget, the next one answers.
 - **Built to be trusted.** Kill switches, a daily loss limit, runaway-order protection, a journal
-  of every decision, order and fill, and 504 tests that run against a fake broker and scripted AI
+  of every decision, order and fill, and 507 tests that run against a fake broker and scripted AI
   replies.
 
 **Tech:** Python 3.13 · LangGraph · Anthropic and OpenAI-compatible APIs · Alpaca API ·
@@ -583,6 +583,13 @@ launchctl kickstart -k gui/$(id -u)/com.paperbot.audit
   1-minute candles); a visible-range profile; TPO (market profile letters by half hour, regular hours, with the point of
   control, value area, initial balance and single prints); and a volume footprint (volume sold at the bid and bought at
   the offer at each price, with delta and the busiest price, rows merged to stay readable as you zoom).
+- **Candle patterns** (Overlays menu, on by default; untick to hide them): engulfing, harami, hammer, shooting star,
+  marubozu, dark cloud cover and the rest of the scanner's candlestick group, on each closed candle of the chart you're
+  looking at (a 1-minute chart's on 1-minute candles, a 5-minute chart's on 5-minute ones), found with the scanner's
+  rules. Bullish ones go under the candle, bearish ones over it; where there's no room for a name, a small mark. Hover a
+  candle to read every pattern on it and what it means. Doji, spinning tops and other patterns the scanner only logs
+  are left out, as are any turned off on the Patterns page; Heikin Ashi, Renko and other averaged or boxed charts get
+  none. A closed candle's patterns are worked out once and kept, so the chart reloads stay quick.
 - **Formula charts** such as `SPY/QQQ` or `(AAPL+MSFT)/2`, worked out on each candle's open, high, low and close.
 - **Bar replay**: click a candle and play the chart forward from it, a candle at a time or 0.5 to 5 a second. Each step is
   worked out again as of that moment, so no candle, indicator value or label uses anything that came later.

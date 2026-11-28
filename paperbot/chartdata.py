@@ -12,6 +12,7 @@ from . import charting as ch
 from .config import ScanConfig
 from .drawn import overlay_json
 from .features import Bar
+from .formations import CANDLES, candles_by_bar
 from .formula import combine, is_formula
 from .orderflow import Tape, Trade
 from .studies import compute
@@ -21,6 +22,8 @@ SYNTHETIC_ORIGIN = 946_684_800  # where charts that aren't drawn against time st
 TYPES = ("candles", "bars", "hollow", "line", "area", "baseline", "volume_candles", "heikin", "renko", "linebreak", "kagi", "pnf")
 NO_TIME = ("renko", "linebreak", "kagi", "pnf")
 FOOTPRINT_MINUTES = (1, 2, 3, 5, 10, 15, 30)
+SIGNALS = ("qqe", "sr", "sqz", "smc")  # the overlays worked out by drawn.overlay_json
+_CANDLE_MEMO: dict[tuple, dict] = {}  # a chart's candlestick patterns, candle by candle (formations.candles_by_bar)
 
 
 @dataclass
@@ -40,7 +43,7 @@ class ChartRequest:
     profile_rows: int = 24
     tpo: bool = False
     footprint: bool = False
-    overlays: dict[str, bool] = field(default_factory=dict)  # qqe, sr, sqz, smc
+    overlays: dict[str, bool] = field(default_factory=dict)  # qqe, sr, sqz, smc, candles (candlestick patterns)
     auto_lines: bool = False  # trend lines through 3+ swing points
     session: str = "ext"  # rth: 9:30-16:00 | ext: 4:00-20:00 | 24h: around the clock (Robinhood's overnight market too)
 
@@ -72,7 +75,7 @@ class ChartRequest:
                    num("until", 0, 4e9, int), studies, num("box", 1e-6, 1e6), num("reversal", 1, 10, int) or 3,
                    num("lines", 1, 10, int) or 3, bool(d.get("high_low")), bool(d.get("profile")), num("profile_rows", 4, 200, int) or 24,
                    bool(d.get("tpo")), bool(d.get("footprint")),
-                   {k: bool((d.get("overlays") or {}).get(k)) for k in ("qqe", "sr", "sqz", "smc")}, bool(d.get("auto_lines")),
+                   {k: bool((d.get("overlays") or {}).get(k)) for k in (*SIGNALS, "candles")}, bool(d.get("auto_lines")),
                    session(d))
 
 
@@ -218,17 +221,23 @@ def build(market, sc: ScanConfig, tz: ZoneInfo, req: ChartRequest, now: datetime
     if kind not in ("kagi", "pnf") and bars:
         if req.studies:
             out["studies"] = compute(bars, req.studies)
-        if any(req.overlays.values()):
+        signals = {k: v for k, v in req.overlays.items() if k in SIGNALS}
+        if any(signals.values()):
             rth = [i for i, b in enumerate(bars) if ch.regular(b.t)]
             if intraday_minutes(iv) and not synthetic and rth and len(rth) < len(bars):
                 # like the dashboard (and an RTH chart): QQE, S/R breaks, squeeze and smart money from the regular-hours
                 # candles only, so pre-market and overnight trading doesn't change them; labels go on those same candles
-                out["overlays"] = overlay_json([bars[i] for i in rth], sc, lambda k: stamp(rth[k]), which=req.overlays,
+                out["overlays"] = overlay_json([bars[i] for i in rth], sc, lambda k: stamp(rth[k]), which=signals,
                                                live=until is None)
                 notes.append("QQE, S/R, squeeze and smart money are worked out from regular-hours candles, as on the dashboard.")
             else:
-                out["overlays"] = overlay_json(bars, sc, stamp, which=req.overlays, live=until is None)
-    elif req.studies or any(req.overlays.values()):
+                out["overlays"] = overlay_json(bars, sc, stamp, which=signals, live=until is None)
+        if req.overlays.get("candles") and kind not in NO_TIME:
+            if kind == "heikin":
+                notes.append("Candle patterns aren't marked on Heikin Ashi candles: they're averages, not the real candles.")
+            else:
+                out["overlays"]["candles"] = candle_marks(bars, sc, iv, req, kind, stamp, until or now)
+    elif req.studies or any(v for k, v in req.overlays.items() if k in SIGNALS):
         notes.append("Indicators and signal labels aren't drawn on Kagi or point & figure charts: they have no candles.")
     timed_intraday = iv.unit in "sm" and not synthetic
     if (req.profile or req.tpo) and timed_intraday and not formula:
@@ -290,6 +299,36 @@ def lines_on(out: dict, bars: list[Bar], stamp, iv: ch.Interval, req: ChartReque
             out["auto_lines"].append({"side": a.side, "t1": int(bars[a.i1].t.timestamp()), "p1": round(a.p1, 4),
                                       "t2": int(bars[a.i2].t.timestamp()), "p2": round(a.p2, 4), "touches": a.touches,
                                       "end": stamp(a.end), "broken": a.broken, "clock": clock})
+
+
+def closed_count(bars: list[Bar], iv: ch.Interval, now: datetime) -> int:
+    """How many of the candles had closed by `now`: all but the last, if it may still be forming. A weekly, monthly or
+    several-day candle counts only once the next one has started."""
+    if not bars:
+        return 0
+    last = bars[-1].t
+    if iv.unit in "sm":
+        span = timedelta(seconds=int(iv.size)) if iv.unit == "s" else timedelta(minutes=int(iv.size))
+        done = last + span <= now
+    elif iv.unit == "D" and int(iv.size) == 1:
+        done = last.date() < now.date() or now.hour >= 16
+    else:  # weeks, months, several days, ticks and price ranges
+        done = False
+    return len(bars) if done else len(bars) - 1
+
+
+def candle_marks(bars: list[Bar], sc: ScanConfig, iv: ch.Interval, req: ChartRequest, kind: str, stamp,
+                 now: datetime) -> list[dict]:
+    """The candlestick patterns completed on each closed candle of this chart, worked out on its own candles (a 1-minute
+    chart's on 1-minute candles, a 5-minute chart's on 5-minute ones), with the scanner's rules."""
+    key = (req.symbol, iv.label, req.session, req.ext, kind, tuple(sc.pattern_groups), tuple(sc.disabled_patterns),
+           tuple(sc.log_only_patterns), sc.candle_trend_atr)
+    memo = _CANDLE_MEMO.pop(key, {})
+    _CANDLE_MEMO[key] = memo  # the newest at the end; the 24 charts used last are kept
+    for old in list(_CANDLE_MEMO)[:-24]:
+        _CANDLE_MEMO.pop(old, None)
+    return [{"t": stamp(i), "side": "long" if side == "buy" else "short", "kind": k, "name": CANDLES[k][0], "text": detail}
+            for i, k, side, detail in candles_by_bar(bars, sc, closed_count(bars, iv, now), memo)]
 
 
 def intraday_minutes(iv: ch.Interval) -> bool:
