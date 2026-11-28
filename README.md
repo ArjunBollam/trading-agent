@@ -47,6 +47,21 @@ the order-flow panel underneath: every candle's delta (bars) and the session's c
   a footprint; formula charts like SPY/QQQ; bar replay; up to 16 charts; watchlists; CSV export; trend-line drawing
   with break-and-retest tracking; and alerts on price, any indicator, a drawn line or several conditions at once, for
   a symbol or a whole watchlist.
+- **Trend lines drawn for you.** Every minute, on your watchlist and the symbols you hold, the line keeper draws the
+  current 1-minute falling line through the lower highs and rising line under the higher lows, redraws them as new
+  swing points form, and marks each break and retest on the candle that did it.
+- **Your positions, watched against the lines.** Every 15 seconds the position guard checks each Robinhood position on
+  1-minute closes: "With you" when a candle breaks a line in your favour, "Against you", "EXIT" when the line under the
+  trade (over it, for a short or puts) breaks, "Target" near the next level, and a HOLD check-in every quarter hour of
+  regular hours. One
+  label per candle ("With you ×3" when it crossed three lines), on the chart and to your phone. Information only: it
+  never places an order.
+- **Candle patterns on every chart.** Engulfing, harami, marubozu, hammer, shooting star and the rest, on each closed
+  candle of the chart's own interval, found with the scanner's rules. Hover a candle to read each one; one **Candle
+  patterns** switch in the toolbar hides them all.
+- **An AI read on what you hold.** Every 10 minutes of regular hours (Groq's free tier by default), an AI says what in the
+  chart is going for and against each position. Its points are checked against the candles, and any that don't hold
+  up are dropped.
 - **Context-aware phone alerts.** Each signal is checked against the slower trend and key price
   levels, then pushed to your phone, flagged when it goes against a position you hold.
 - **Any LLM, with automatic fallback.** Claude, Grok, Groq, Gemini or OpenRouter. When one model
@@ -65,6 +80,24 @@ The design follows Autobelay's (see [below](#autobelays-gaps-and-what-this-build
 Nothing here is financial advice, and no signal has a proven edge.
 
 ## Screenshots
+
+**Charts: your position against the lines.** SPY on a 1-minute chart, Nov 27, 2026, with a short position. The line
+keeper drew the cyan rising line from 13:39 and the magenta falling line from 13:13. At 13:53 one candle closed below
+three lines, in the short's favour: one label, "With you ×3". A minute later it closed back over the line above the
+trade: "EXIT +2". Around them: Break and Retest marks, QQE signals and candle patterns, with the **Candle patterns**
+switch in the toolbar. (The positions card with the holdings and P&L is hidden in these screenshots.)
+
+![SPY 1-minute chart: the line keeper's trend lines, With you ×3 and EXIT +2 from the position guard, break and retest marks, QQE and candle patterns](docs/screenshots/charts-position.png)
+
+**Candle patterns, read on hover.** Every closed candle's patterns on the chart's own interval. Hovering QQQ's 15:41
+candle lists both: a bearish marubozu and a bearish engulfing after a rise.
+
+![QQQ 1-minute chart with candle pattern labels and the hover legend listing a bearish marubozu and a bearish engulfing](docs/screenshots/charts-candles.png)
+
+**Up to 16 charts.** Each with its own symbol and interval: QQQ on 1 and 5 minutes, MSFT and SOXL on 5, with QQE,
+squeeze and candle-pattern labels.
+
+![Four charts: QQQ 1-minute and 5-minute, MSFT and SOXL 5-minute, with QQE, squeeze and candle pattern labels](docs/screenshots/charts-grid.png)
 
 **Morning report.** The support to hold, the bullish and bearish scenarios with each level's reason, and a
 4-hour chart with its moving averages, trend lines and zones. Targets are ticked off as price reaches them.
