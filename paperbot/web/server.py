@@ -49,6 +49,7 @@ from ..scanner import market_hours, next_scan_start, scan_hours, session_at
 from ..studies import catalog as study_catalog
 from ..trendlines import TICKER as LINE_TICKER
 from ..guard import Guard
+from ..market import around_the_clock
 from .. import linekeeper
 from ..coach import Coach
 from ..trendlines import Drawings
@@ -689,6 +690,16 @@ def morning_reports(config_path: Path, run=subprocess.run, sleep=time.sleep, now
         sleep(30)
 
 
+def live_minutes(market, symbol: str, now: datetime) -> list:
+    """The 1-minute candles the position guard, the line keeper and the AI read judge: the whole market's from 4:00 to
+    20:00 on weekdays (as the Extended chart shows them) and, with Robinhood connected, its 24-hour market overnight
+    (market.around_the_clock). Before 2026-11-28 they read Robinhood's candles in the daytime too, which can close cents
+    away from the tape."""
+    if market.night_source is not None:
+        return around_the_clock(market, symbol, 1, 1, now)[0]
+    return market.minutes(symbol, 1)[0]
+
+
 def today_close(now: datetime, held: dict = {}) -> datetime | None:  # noqa: B006 - one lookup per day per process
     """Today's close from Alpaca's exchange calendar (13:00 on half days), looked up once a day; None if the market is
     closed today or the calendar can't be reached (tried again after 5 minutes)."""
@@ -740,7 +751,7 @@ def alert_checks(config_path: Path, sleep=time.sleep) -> None:
                 mk, keeper = market_for(c), linekeeper.LineKeeper(c.log_dir)
                 for sym in syms:
                     try:
-                        bars = mk.night(sym, 1, 1) if mk.night_source is not None else mk.minutes(sym, 1)[0]
+                        bars = live_minutes(mk, sym, now)
                         for said in keeper.run(sym, bars, c.schedule.tz, now):
                             print(f"{now:%H:%M:%S} lines: {said}", flush=True)
                     except Exception as e:  # one symbol's candles failing doesn't stop the rest
@@ -750,9 +761,7 @@ def alert_checks(config_path: Path, sleep=time.sleep) -> None:
                 m, lines_store = market_for(c), Drawings(c.log_dir / "drawings.json")
 
                 def candles(sym: str):
-                    if m.night_source is not None:
-                        return m.night(sym, 1, 1)
-                    return m.minutes(sym, 1)[0]
+                    return live_minutes(m, sym, now)
 
                 from ..coach import note_for
 
@@ -850,7 +859,7 @@ def ai_checks(config_path: Path, sleep=time.sleep) -> None:
                     continue
                 mine = [p for p in held if p["symbol"] == sym]
                 mk = market_for(c)
-                bars = mk.night(sym, 1, 1) if mk.night_source is not None else mk.minutes(sym, 1)[0]
+                bars = live_minutes(mk, sym, now)
                 bars = [b for b in bars if b.t + timedelta(minutes=1, seconds=20) <= now]  # settled candles only
                 if len(bars) < 30:
                     continue

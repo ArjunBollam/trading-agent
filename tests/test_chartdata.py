@@ -383,3 +383,78 @@ def ch_interval(tf):
     from paperbot import charting as ch
 
     return ch.parse_interval(tf)
+
+
+class TwoSources:
+    """Robinhood's 24-hour candles (volume 500) and the whole market's (volume 1000), to tell them apart."""
+
+    def __init__(self, night, day):
+        self._night, self._day = night, day
+
+    def night(self, symbol, sessions=2, minutes=5):
+        return self._night
+
+    def minutes(self, symbol, sessions=1):
+        return self._day, None
+
+
+def one_minute(start, end, volume):
+    out, t = [], start
+    while t < end:
+        out.append(Bar(t, 700.0, 700.2, 699.8, 700.1, volume))
+        t += timedelta(minutes=1)
+    return out
+
+
+def test_around_the_clock_is_the_whole_market_by_day_and_robinhood_overnight():
+    """One rule for the charts, alerts, guard, line keeper and AI read: Robinhood's 24-hour candles only outside 4:00-20:00
+    (its daytime candles can close cents away from the tape: SPY 13:53 on 2026-11-27, 727.92 there, 728.18 on the tape).
+    Tuesday here is a half day (the whole market stops at 17:00); Wednesday is live at 12:00."""
+    from paperbot.market import around_the_clock
+
+    tue, wed = datetime(2026, 11, 24, tzinfo=TZ), datetime(2026, 11, 25, tzinfo=TZ)
+    night = one_minute(tue + timedelta(hours=12), wed + timedelta(hours=12, minutes=1), 500.0)  # Tue 12:00 to Wed 12:00
+    day = one_minute(tue + timedelta(hours=4), tue + timedelta(hours=17), 1000.0) + one_minute(
+        wed + timedelta(hours=4), wed + timedelta(hours=11, minutes=59), 1000.0)  # Wed's newest minute isn't in yet
+    now = wed + timedelta(hours=12, minutes=0, seconds=30)
+    got, _ = around_the_clock(TwoSources(night, day), "SPY", 1, 1, now)
+    by = {b.t: b.v for b in got}
+    assert len(by) == len(got) and [b.t for b in got] == sorted(by)
+    at = lambda d, h, m=0: d + timedelta(hours=h, minutes=m)  # noqa: E731
+    assert by[at(tue, 12)] == by[at(tue, 16, 59)] == 1000.0  # the half day, while the whole market traded
+    assert by[at(tue, 17)] == by[at(tue, 19, 59)] == 500.0  # after its 17:00 close, Robinhood's fill in
+    assert by[at(tue, 20)] == by[at(wed, 3, 59)] == 500.0  # overnight
+    assert by[at(wed, 4)] == by[at(wed, 11, 58)] == 1000.0  # today, the whole market's
+    assert at(wed, 11, 59) not in by and at(wed, 12) not in by  # not Robinhood's newest minute in between
+    assert min(by) == at(tue, 12)  # from where the 24-hour candles start, not the whole day before
+
+    holiday = TwoSources(night, [b for b in day if b.t.date() != tue.date()])  # no whole-market candles Tuesday
+    got, _ = around_the_clock(holiday, "SPY", 1, 1, now)
+    assert {b.v for b in got if b.t.date() == tue.date()} == {500.0}
+
+    five = TwoSources([Bar(at(tue, 20, 5 * k), 700, 701, 699, 700, 500.0) for k in range(12 * 20)], day)
+    got, _ = around_the_clock(five, "SPY", 2, 5, now)
+    by = {b.t: b.v for b in got}
+    assert by[at(wed, 4)] == 5000.0 and by[at(tue, 21)] == 500.0  # the whole market's 1-minute candles, five to a candle
+    assert all(t.minute % 5 == 0 for t in by)
+
+
+def test_the_24_hour_chart_shows_the_whole_market_by_day(cfg):
+    m = FakeMarket()
+    r = build(cfg, m, tf="1m", session="24h")
+    vols = {datetime.fromtimestamp(b[7], TZ).hour: b[5] for b in r["bars"]}
+    assert vols[23] == 500.0 and vols[2] == 500.0 and vols[10] == 1000.0  # overnight Robinhood's, Wednesday morning Alpaca's
+    assert "whole market" in r["source"] and "24-hour" in r["source"]
+
+
+def test_the_guard_keeper_and_ai_read_the_same_candles_as_the_charts():
+    """paperbot/web/server.py live_minutes: with Robinhood connected, the whole market's candles by day and Robinhood's
+    overnight; without it, the whole market's."""
+    from paperbot.web.server import live_minutes
+
+    m = FakeMarket()
+    m.night_source = None
+    assert {b.v for b in live_minutes(m, "SPY", NOW)} == {1000.0}
+    m.night_source = object()
+    got = live_minutes(m, "SPY", NOW)
+    assert {b.v for b in got if b.t.hour == 23} == {500.0} and {b.v for b in got if b.t.date() == NOW.date() and b.t.hour >= 4} == {1000.0}

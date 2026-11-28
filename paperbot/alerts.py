@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from . import charting as ch
 from .features import Bar
+from .market import around_the_clock
 from .studies import CATALOG, compute
 from .trendlines import Line, line_from_json, track
 
@@ -233,15 +234,15 @@ class Match:
 
 
 def candles(market, symbol: str, tf: ch.Interval, now: datetime, night: bool = False) -> tuple[list[Bar], bool]:
-    """The alert's candles, and whether the last one is still forming. `night`: around the clock, from Robinhood's
-    24-hour market (5-minute candles and up)."""
+    """The alert's candles, and whether the last one is still forming. `night`: around the clock, the whole market's
+    from 4:00 to 20:00 and Robinhood's 24-hour market overnight (market.around_the_clock)."""
     if tf.unit == "D":
         bars = ch.resample_days(market.daily(symbol, 1), "D", int(tf.size))
         return bars, bool(bars) and bars[-1].t.date() == now.date() and now.time() < time(16)
     if night:
         step = 5 if tf.size % 5 == 0 else 1
-        bars = ch.resample_minutes(market.night(symbol, min(warm_sessions(tf), 2) if step == 1 else warm_sessions(tf), step),
-                                   int(tf.size), True, around_the_clock=True)
+        got, _ = around_the_clock(market, symbol, min(warm_sessions(tf), 2) if step == 1 else warm_sessions(tf), step, now)
+        bars = ch.resample_minutes(got, int(tf.size), True, around_the_clock=True)
         return bars, bool(bars) and bars[-1].t + timedelta(minutes=tf.size) + SETTLE > now
     minutes, _ = market.minutes(symbol, warm_sessions(tf))
     bars = ch.resample_minutes(minutes, int(tf.size), True)

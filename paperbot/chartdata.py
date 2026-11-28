@@ -14,6 +14,7 @@ from .drawn import overlay_json
 from .features import Bar
 from .formations import CANDLES, candles_by_bar
 from .formula import combine, is_formula
+from .market import around_the_clock
 from .orderflow import Tape, Trade
 from .studies import compute
 from .trendlines import HOLIDAYS, auto_lines, line_from_json, track
@@ -136,7 +137,10 @@ def build(market, sc: ScanConfig, tz: ZoneInfo, req: ChartRequest, now: datetime
         if sym not in minutes and night:
             step = 5 if iv.unit == "m" and iv.size % 5 == 0 else 1  # 1-minute candles for 1m, 2m, 3m...: two days at most
             days = min(sessions, 15) if step == 5 else min(req.sessions or 1, 2)  # 1-minute: one day unless more is asked for
-            minutes[sym] = _cut(market.night(sym, days, step), until, timedelta(minutes=step))
+            got, frm = around_the_clock(market, sym, days, step, now)  # the whole market's from 4:00 to 20:00
+            minutes[sym] = _cut(got, until, timedelta(minutes=step))
+            if frm and (until is None or frm < until):
+                iex_from = frm if iex_from is None else min(iex_from, frm)
         if sym not in minutes:
             got, frm = market.minutes(sym, min(sessions, 60) if iv.unit in "smTR" else 1)
             minutes[sym] = _cut(got, until, timedelta(minutes=1))
@@ -212,8 +216,9 @@ def build(market, sc: ScanConfig, tz: ZoneInfo, req: ChartRequest, now: datetime
         "iex_from": int(iex_from.timestamp()) if iex_from else None,
         "session": req.session,
         "source": ("IEX trades" if iv.needs_trades else "Alpaca daily candles (whole market)" if iv.unit in "DWM"
-                   else f"Robinhood 24-hour market, {'5' if iv.unit == 'm' and iv.size % 5 == 0 else '1'}-minute candles "
-                        "(overnight 20:00-4:00 included)" if night
+                   else f"{'5' if iv.unit == 'm' and iv.size % 5 == 0 else '1'}-minute candles around the clock: the whole "
+                        "market's (Alpaca) from 4:00 to 20:00" + (", newest minutes IEX only" if iex_from else "")
+                        + ", Robinhood's 24-hour market overnight" if night
                    else "Alpaca 1-minute candles (whole market" + (", newest minutes IEX only)" if iex_from else ")")),
         "until": req.until, "notes": notes, "studies": [], "overlays": {}, "profiles": [], "tpo": [], "footprint": {},
         "line_stages": {}, "auto_lines": [], "holidays": [h.isoformat() for h in HOLIDAYS],

@@ -214,3 +214,48 @@ class Market:
         today = bars[-1].t.date()
         before = [b for b in bars if b.t.date() < today and time(9, 30) <= b.t.time() < time(16)]
         return bars[-1].c, (before[-1].c if before else None)
+
+
+def whole_market_hours(t: datetime) -> bool:
+    """4:00 to 20:00 on a weekday: when Alpaca has the whole market's candles (the tape, with IEX for the newest minutes)."""
+    return t.weekday() < 5 and time(4) <= t.time() < time(20)
+
+
+def around_the_clock(market, symbol: str, sessions: int, minutes: int, now: datetime) -> tuple[list[Bar], datetime | None]:
+    """1- or 5-minute candles around the clock, with one rule for the charts, alerts, the position guard, the line keeper
+    and the AI read: the whole market's candles (Alpaca, as the Extended chart shows them) from 4:00 to 20:00 on
+    weekdays, and Robinhood's 24-hour market only outside them. Robinhood's own daytime candles can differ from the tape:
+    SPY's 13:53 candle on 2026-11-27 closed at 727.92 there and at 728.18 on the tape, so a "With you" judged on one
+    wasn't true of the other.
+
+    Today, while the whole market trades, every daytime candle is the whole market's (none of Robinhood's in between or
+    at the newest minute). On an earlier day Robinhood's fill in after the whole market's last candle (17:00 to 20:00
+    on a half day) and before its first; a day the whole market has no candles for (a holiday) keeps Robinhood's.
+    Returns the candles, oldest first, and when the whole market's IEX-only minutes start (None if none are in)."""
+    from .charting import resample_minutes
+
+    night = market.night(symbol, sessions, minutes)
+    day, iex_from = market.minutes(symbol, sessions + 1)
+    if not day:
+        return night, None
+    if minutes > 1:
+        day = resample_minutes(day, minutes, True)
+    step = timedelta(minutes=minutes)
+    span: dict[date, tuple[datetime, datetime]] = {}
+    for b in day:
+        lo, hi = span.get(b.t.date(), (b.t, b.t))
+        span[b.t.date()] = (min(lo, b.t), max(hi, b.t))
+    here = now.astimezone(day[0].t.tzinfo)
+    live = here.date() if whole_market_hours(here) else None
+
+    def replaced(t: datetime) -> bool:
+        s = span.get(t.date())
+        if s is None or not whole_market_hours(t):
+            return False
+        end = datetime.combine(t.date(), time(20), tzinfo=t.tzinfo) if t.date() == live else s[1] + step
+        return s[0] <= t < end
+
+    start = night[0].t if night else day[0].t
+    out = [b for b in night if not replaced(b.t)] + [b for b in day if b.t >= start]
+    out.sort(key=lambda b: b.t)
+    return out, (iex_from if iex_from and iex_from >= start else None)

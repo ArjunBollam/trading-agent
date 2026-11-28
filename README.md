@@ -67,7 +67,7 @@ the order-flow panel underneath: every candle's delta (bars) and the session's c
 - **Any LLM, with automatic fallback.** Claude, Grok, Groq, Gemini or OpenRouter. When one model
   hits its rate limit or daily token budget, the next one answers.
 - **Built to be trusted.** Kill switches, a daily loss limit, runaway-order protection, a journal
-  of every decision, order and fill, and 510 tests that run against a fake broker and scripted AI
+  of every decision, order and fill, and 513 tests that run against a fake broker and scripted AI
   replies.
 
 **Tech:** Python 3.13 · LangGraph · Anthropic and OpenAI-compatible APIs · Alpaca API ·
@@ -85,7 +85,9 @@ Nothing here is financial advice, and no signal has a proven edge.
 keeper drew the cyan rising line from 13:39 and the magenta falling line from 13:13. At 13:53 one candle closed below
 three lines, in the short's favour: one label, "With you ×3". A minute later it closed back over the line above the
 trade: "EXIT +2". Around them: Break and Retest marks, QQE signals and candle patterns, with the **Candle patterns**
-switch in the toolbar. (The positions card with the holdings and P&L is hidden in these screenshots.)
+switch in the toolbar. (The positions card with the holdings and P&L is hidden in these screenshots. This one shows
+the 24-hour chart before Nov 28, when its daytime candles, and the guard's, were Robinhood's; both now use the whole
+market's from 4:00 to 20:00.)
 
 ![SPY 1-minute chart: the line keeper's trend lines, With you ×3 and EXIT +2 from the position guard, break and retest marks, QQE and candle patterns](docs/screenshots/charts-position.png)
 
@@ -603,7 +605,11 @@ launchctl kickstart -k gui/$(id -u)/com.paperbot.audit
   (R0.25...), or any custom one (7m, 90s, 250T, R0.2). Intraday candles line up from each session's open (4:00, or 9:30
   without extended hours).
 - **Sessions**: regular hours, extended (4:00-20:00), or 24 hours: Robinhood's overnight market too (Sunday 8 PM to Friday
-  8 PM ET), from its 5-minute candles through the scanner's sign-in, borrowed read-only. Alerts can run overnight as well.
+  8 PM ET), from its 1- and 5-minute candles through the scanner's sign-in, borrowed read-only. Alerts can run overnight as
+  well. From 4:00 to 20:00 the 24-hour chart shows the whole market's candles, the same as the Extended chart, and
+  Robinhood's only overnight: its daytime candles can close cents away from the tape (SPY's 13:53 candle on Nov 27
+  closed at 727.92 on Robinhood and 728.18 on the tape). On a half day Robinhood's fill in after the 17:00 close. The
+  position guard, the line keeper and the AI read use the same candles.
 - **Chart types**: candles, hollow candles, bars, line, area, baseline, volume candles (width by volume), Heikin Ashi, Renko,
   line break, Kagi and point & figure, each by its textbook rule. Box sizes default to ATR(14), rounded.
 - **Indicators**: 41 of TradingView's built-ins with the same defaults (moving averages, VWAP with bands, Bollinger,
@@ -706,7 +712,9 @@ still holding; the stop goes just past the opposing line.
 - **Positions**: your Robinhood holdings (from the scanner) on that symbol's chart, at their average cost, and options at
   their strike, with P&L.
 - **Position guard** (`guard.py`): every 15 seconds, each Robinhood position against the lines on its symbol, on
-  settled 1-minute closes. Calls and long shares look at the nearest horizontal or rising line under price (the floor);
+  settled 1-minute closes: the whole market's from 4:00 to 20:00 (IEX for the newest 16 minutes, as on the Extended
+  chart, since the free data plan delays the full tape) and Robinhood's 24-hour market overnight. Calls and long shares
+  look at the nearest horizontal or rising line under price (the floor);
   puts and shorts at the nearest horizontal or falling line over it (the ceiling). The guard gives each position a verdict:
   - **HOLD** while the last close is on the trade's side of that line.
   - **EXIT** from the candle that closes through it, and it stays EXIT until a candle closes back over that line.
