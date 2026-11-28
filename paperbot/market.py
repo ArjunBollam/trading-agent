@@ -2,8 +2,10 @@
 type without fetching again.
 
 On the free data plan the whole market's (SIP) candles and trades are only available once they're 15 minutes old.
-So a chart's candles come from the SIP up to 16 minutes ago, and the newest minutes from IEX (one exchange): the
-prices are live and right, but those minutes' volume is IEX's share only. The response says from when."""
+So a chart's candles come from the SIP up to 16 minutes ago, and the newest minutes from Robinhood's live candles
+when it's connected, or IEX's (one exchange) when it isn't. On 2026-11-27 Robinhood's 1-minute closes were within a
+cent of the tape's on 79% of SPY's regular-hours minutes (98% of NVDA's), IEX's on 33% (60%), and IEX had almost no
+candles before or after hours. Those minutes' volume is that feed's share only. The response says from when."""
 
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from .charting import Print
 from .features import Bar
 
 SIP_DELAY = timedelta(minutes=16)
+LIVE_SECONDS = 10  # Robinhood's live candles: a call takes 1 to 2 seconds, under the lock every chart and check waits on
 # trade conditions that don't set the last price (average-price, out-of-sequence, corrected, official open/close...)
 NOT_LAST_SALE = frozenset({"B", "C", "G", "H", "M", "N", "P", "Q", "R", "V", "W", "Z", "4", "7", "9"})
 
@@ -81,7 +84,8 @@ class Market:
         self.now = now or (lambda: datetime.now(tz))
         self.fresh = fresh_seconds
         self._days: dict[tuple[str, date], list[Bar]] = {}  # finished sessions' 1-minute candles
-        self._today: dict[str, tuple[float, list[Bar], datetime | None]] = {}  # (fetched at, candles, IEX from)
+        self._today: dict[str, tuple[float, list[Bar], datetime | None]] = {}  # (fetched at, candles, live feed from)
+        self._feed: dict[str, str] = {}  # which live feed today's newest minutes came from: "Robinhood" or "IEX"
         self._daily: dict[str, tuple[float, list[Bar]]] = {}
         self._tapes: dict[tuple[str, date], tuple[list[Print], datetime | None, float]] = {}
         self._lock = threading.RLock()
@@ -89,8 +93,8 @@ class Market:
     # ----- 1-minute candles -----
 
     def minutes(self, symbol: str, sessions: int = 1) -> tuple[list[Bar], datetime | None]:
-        """1-minute candles (4:00 to 20:00) for the last `sessions` weekdays up to now, and the time from which the
-        volume is IEX's only (None if none is)."""
+        """1-minute candles (4:00 to 20:00) for the last `sessions` weekdays up to now, and the time from which they're
+        the live feed's rather than the whole market's (None if none are; live_feed() says which feed)."""
         symbol = symbol.upper()
         now = self.now().astimezone(self.tz)
         days = weekdays(now.date(), max(sessions, 1) + 2 + sessions // 20)  # a holiday or two in between
@@ -123,12 +127,32 @@ class Market:
         midnight = datetime.combine(now.date(), time(0), tzinfo=self.tz)
         cut = max(midnight, (now - SIP_DELAY).replace(second=0, microsecond=0))
         sip = self.source.bars(symbol, "1Min", midnight, cut, "sip", self.tz) if cut > midnight else []
-        iex = self.source.bars(symbol, "1Min", cut, now + timedelta(minutes=1), "iex", self.tz)
+        live, feed = self._live_minutes(symbol, now, cut)
         last = sip[-1].t if sip else None
-        bars = sip + [b for b in iex if last is None or b.t > last]
-        iex_from = next((b.t for b in bars if b.t >= cut), None) if iex else None
-        self._today[symbol] = (clock.monotonic(), bars, iex_from)
-        return bars, iex_from
+        bars = sip + [b for b in live if last is None or b.t > last]
+        live_from = next((b.t for b in bars if b.t >= cut), None) if live else None
+        self._today[symbol] = (clock.monotonic(), bars, live_from)
+        self._feed[symbol] = feed
+        return bars, live_from
+
+    def _live_minutes(self, symbol: str, now: datetime, cut: datetime) -> tuple[list[Bar], str]:
+        """Today's minutes the whole market's candles aren't out for yet (from `cut`): Robinhood's live candles when it's
+        connected and has fresh ones (they're far closer to the tape than IEX's, and IEX barely trades before or after
+        hours), refreshed every LIVE_SECONDS; IEX's when Robinhood isn't connected, fails, or its newest candle is more
+        than 5 minutes old."""
+        if self.night_source is not None:
+            try:
+                live = [b for b in self.night(symbol, 1, 1, fresh=LIVE_SECONDS)
+                        if b.t >= cut and b.t.date() == now.date() and time(4) <= b.t.time() < time(20)]
+            except Exception:
+                live = []
+            if live and live[-1].t >= now - timedelta(minutes=5):
+                return live, "Robinhood"
+        return self.source.bars(symbol, "1Min", cut, now + timedelta(minutes=1), "iex", self.tz), "IEX"
+
+    def live_feed(self, symbol: str) -> str:
+        """Where today's newest minutes of `symbol` came from on the last fetch: "Robinhood" or "IEX"."""
+        return self._feed.get(symbol.upper(), "IEX")
 
     # ----- daily candles -----
 
@@ -176,9 +200,9 @@ class Market:
             self._tapes[(symbol, day)] = (got, end, clock.monotonic())
             return got
 
-    def night(self, symbol: str, sessions: int = 2, minutes: int = 5) -> list[Bar]:
+    def night(self, symbol: str, sessions: int = 2, minutes: int = 5, fresh: float = 20) -> list[Bar]:
         """1- or 5-minute candles around the clock (Robinhood's 24-hour market: Sunday 20:00 to Friday 20:00), covering
-        the last `sessions` days of trading time. Fetched again at most every 20 seconds, only the newest part."""
+        the last `sessions` days of trading time. Fetched again at most every `fresh` seconds, only the newest part."""
         from .trendlines import market_clock
 
         if self.night_source is None:
@@ -190,7 +214,7 @@ class Market:
             start -= timedelta(hours=1)
         with self._lock:
             hit = self._night.get((symbol, minutes))
-            if hit and clock.monotonic() - hit[0] < 20 and hit[1] and hit[1][0].t <= start + timedelta(minutes=5):
+            if hit and clock.monotonic() - hit[0] < fresh and hit[1] and hit[1][0].t <= start + timedelta(minutes=5):
                 bars = hit[1]
             else:
                 got: dict[datetime, Bar] = {b.t: b for b in (hit[1] if hit else [])}

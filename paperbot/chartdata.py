@@ -207,19 +207,21 @@ def build(market, sc: ScanConfig, tz: ZoneInfo, req: ChartRequest, now: datetime
         return SYNTHETIC_ORIGIN + i * 60 if synthetic else int(bars[i].t.timestamp())
 
     intraday = iv.unit in "smTR"
+    live = market.live_feed(req.symbol) if hasattr(market, "live_feed") and not formula else "IEX"  # Robinhood or IEX
     out: dict = {
         "symbol": req.symbol, "tf": iv.label, "type": kind, "synthetic": synthetic, "intraday": intraday,
         "seconds": int(iv.size) * (1 if iv.unit == "s" else 60) if iv.unit in "sm" else None,
         "bars": [[stamp(i), b.o, b.h, b.l, b.c, b.v, 0 if not intraday or ch.regular(b.t) else 1, int(b.t.timestamp())]
                  for i, b in enumerate(bars)],
         "columns": columns, "box": box,
-        "iex_from": int(iex_from.timestamp()) if iex_from else None,
+        "iex_from": int(iex_from.timestamp()) if iex_from else None,  # from when the candles are the live feed's
+        "live_feed": live if iex_from else None,
         "session": req.session,
         "source": ("IEX trades" if iv.needs_trades else "Alpaca daily candles (whole market)" if iv.unit in "DWM"
                    else f"{'5' if iv.unit == 'm' and iv.size % 5 == 0 else '1'}-minute candles around the clock: the whole "
-                        "market's (Alpaca) from 4:00 to 20:00" + (", newest minutes IEX only" if iex_from else "")
+                        "market's (Alpaca) from 4:00 to 20:00" + (f", newest minutes live from {live}" if iex_from else "")
                         + ", Robinhood's 24-hour market overnight" if night
-                   else "Alpaca 1-minute candles (whole market" + (", newest minutes IEX only)" if iex_from else ")")),
+                   else "Alpaca 1-minute candles (whole market" + (f", newest minutes live from {live})" if iex_from else ")")),
         "until": req.until, "notes": notes, "studies": [], "overlays": {}, "profiles": [], "tpo": [], "footprint": {},
         "line_stages": {}, "auto_lines": [], "holidays": [h.isoformat() for h in HOLIDAYS],
     }

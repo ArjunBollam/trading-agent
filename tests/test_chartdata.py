@@ -458,3 +458,67 @@ def test_the_guard_keeper_and_ai_read_the_same_candles_as_the_charts():
     m.night_source = object()
     got = live_minutes(m, "SPY", NOW)
     assert {b.v for b in got if b.t.hour == 23} == {500.0} and {b.v for b in got if b.t.date() == NOW.date() and b.t.hour >= 4} == {1000.0}
+
+
+class FakeAlpaca:
+    """The whole market's 1-minute candles (volume 1000) and IEX's (volume 30), 4:00 to 20:00 on weekdays."""
+
+    def bars(self, symbol, timeframe, start, end, feed, tz):
+        out, t = [], start
+        while t < end:
+            if t.weekday() < 5 and time(4) <= t.time() < time(20):
+                out.append(Bar(t, 700.0, 700.2, 699.8, 700.1, 1000.0 if feed == "sip" else 30.0))
+            t += timedelta(minutes=1)
+        return out
+
+
+class FakeRobinhood:
+    """Robinhood's 1-minute candles around the clock (volume 500), up to the forming minute or `until`; `fail` raises."""
+
+    def __init__(self, now, until=None, fail=False):
+        self.now, self.until, self.fail = now, until, fail
+
+    def long_bars(self, symbol, minutes, start, end, bounds="24_5"):
+        if self.fail:
+            raise ConnectionError("")
+        out, t = [], start.replace(second=0, microsecond=0)
+        while t < end and t <= min(self.now, self.until or self.now):
+            out.append(Bar(t, 700.0, 700.2, 699.8, 700.1, 500.0))
+            t += timedelta(minutes=1)
+        return out
+
+
+def test_the_newest_minutes_are_robinhoods_live_candles_not_iex():
+    """The whole market's candles come 16 minutes late on the free plan. The newest minutes are Robinhood's live candles
+    when it's connected (on 2026-11-27 within a cent of the tape on 79% of SPY's regular-hours minutes, IEX's on 33%, and
+    IEX had almost none before or after hours), and IEX's only without Robinhood, when it fails, or when its newest
+    candle is over 5 minutes old."""
+    from paperbot.market import Market
+
+    def market(now, rh="ok", **kw):
+        night = None if rh is None else FakeRobinhood(now, **kw)
+        return Market(FakeAlpaca(), TZ, now=lambda: now, night_source=night)
+
+    now = datetime(2026, 11, 25, 10, 30, 30, tzinfo=TZ)
+    m = market(now)
+    bars, live_from = m.minutes("SPY", 1)
+    by = {b.t: b.v for b in bars}
+    cut = datetime(2026, 11, 25, 10, 14, tzinfo=TZ)
+    assert live_from == cut and m.live_feed("SPY") == "Robinhood"
+    assert {v for t, v in by.items() if t < cut} == {1000.0} and {v for t, v in by.items() if t >= cut} == {500.0}
+    assert min(by) == datetime(2026, 11, 25, 4, tzinfo=TZ) and max(by) == datetime(2026, 11, 25, 10, 30, tzinfo=TZ)
+    assert len(by) == len(bars)
+
+    for m in (market(now, rh=None), market(now, fail=True), market(now, until=now - timedelta(minutes=10))):
+        bars, live_from = m.minutes("SPY", 1)
+        assert m.live_feed("SPY") == "IEX" and {b.v for b in bars if b.t >= cut} == {30.0}
+
+    early = datetime(2026, 11, 25, 4, 10, 30, tzinfo=TZ)  # pre-market: Robinhood's from 4:00, none of its overnight ones
+    bars, _ = market(early).minutes("SPY", 1)
+    assert [b.t.strftime("%H:%M") for b in bars][:2] == ["04:00", "04:01"] and {b.v for b in bars} == {500.0}
+
+    from paperbot.web.server import live_minutes  # the guard's candles: the same, with Robinhood's overnight before 4:00
+    got = live_minutes(market(now), "SPY", now)
+    assert {b.v for b in got if b.t.date() == now.date() and b.t.hour < 4} == {500.0}
+    assert {b.v for b in got if b.t.date() == now.date() and time(4) <= b.t.time() and b.t < cut} == {1000.0}
+    assert {b.v for b in got if b.t >= cut} == {500.0}

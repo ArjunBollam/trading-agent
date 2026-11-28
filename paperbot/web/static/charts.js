@@ -712,7 +712,7 @@ async function ctLoad(i, { keepView = true, quiet = false } = {}) {
     v.error = null;
     ctFill(v, keepView);
     const notes = [...(d.notes || [])];
-    if (d.iex_from) notes.push(`Volume from ${etTime(new Date(d.iex_from * 1000))} on is IEX's share only (the whole market's comes 15 minutes late on the free data plan).`);
+    if (d.iex_from) notes.push(`Candles from ${etTime(new Date(d.iex_from * 1000))} on are ${d.live_feed || "IEX"}'s live ones, their volume its share only (the whole market's come 15 minutes late on the free data plan).`);
     if (!d.bars.length) notes.push("No candles for this symbol and interval.");
     $(".ct-note", v.el).innerHTML = [`<span title="Data source">${esc(d.source)}</span>`, ...notes.map(esc),
       ...ctdLineNotes(v).map((x) => `<b>${esc(x)}</b>`)].join(" · ");

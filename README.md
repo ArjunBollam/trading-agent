@@ -67,7 +67,7 @@ the order-flow panel underneath: every candle's delta (bars) and the session's c
 - **Any LLM, with automatic fallback.** Claude, Grok, Groq, Gemini or OpenRouter. When one model
   hits its rate limit or daily token budget, the next one answers.
 - **Built to be trusted.** Kill switches, a daily loss limit, runaway-order protection, a journal
-  of every decision, order and fill, and 513 tests that run against a fake broker and scripted AI
+  of every decision, order and fill, and 514 tests that run against a fake broker and scripted AI
   replies.
 
 **Tech:** Python 3.13 · LangGraph · Anthropic and OpenAI-compatible APIs · Alpaca API ·
@@ -640,8 +640,11 @@ launchctl kickstart -k gui/$(id -u)/com.paperbot.audit
   the live scanner's symbols.
 
 On the free data plan the whole market's candles and trades arrive 15 minutes late, so the newest 16 minutes of minute
-candles come from IEX (one exchange): their prices are live and right, their volume is IEX's share only (drawn fainter,
-and the chart says from when). Second, tick and range charts and the footprint are built from IEX trades for the same
+candles come from a live feed: Robinhood's candles when it's connected, IEX's (one exchange) when it isn't or Robinhood's
+are more than 5 minutes old. On Nov 27 Robinhood's 1-minute closes were within a cent of the tape's on 79% of SPY's
+regular-hours minutes (98% of NVDA's), IEX's on 33% (60%), and IEX had almost no candles before or after hours. Their
+volume is that feed's share only (drawn fainter, and the chart says from when and which feed). Once 16 minutes old, the
+whole market's candles replace them. Second, tick and range charts and the footprint are built from IEX trades for the same
 reason, and the footprint signs each trade buy or sell by the tick rule (regular hours). TradingView items that don't
 apply here: buying exchange data, priority support, publishing invite-only scripts, ads, separate desktop and phone apps,
 and limits on alerts or chart connections.
@@ -712,8 +715,8 @@ still holding; the stop goes just past the opposing line.
 - **Positions**: your Robinhood holdings (from the scanner) on that symbol's chart, at their average cost, and options at
   their strike, with P&L.
 - **Position guard** (`guard.py`): every 15 seconds, each Robinhood position against the lines on its symbol, on
-  settled 1-minute closes: the whole market's from 4:00 to 20:00 (IEX for the newest 16 minutes, as on the Extended
-  chart, since the free data plan delays the full tape) and Robinhood's 24-hour market overnight. Calls and long shares
+  settled 1-minute closes: the whole market's from 4:00 to 20:00, with Robinhood's live candles for the newest 16
+  minutes (as on the charts, since the free data plan delays the full tape), and Robinhood's 24-hour market overnight. Calls and long shares
   look at the nearest horizontal or rising line under price (the floor);
   puts and shorts at the nearest horizontal or falling line over it (the ceiling). The guard gives each position a verdict:
   - **HOLD** while the last close is on the trade's side of that line.
