@@ -1,0 +1,93 @@
+# 6. Trend line sim (added 2026-11-28)
+
+Tests the trend line strategy from RdY Investments' Instagram reel "Understanding Trend Lines in Trading" (2025-10-25,
+14:48 long, `instagram.com/reel/DQOWDeplWWj`) on SPY 1-minute candles with 0DTE options, and replays it like a video.
+Paper only. Code: `paperbot/tlsim.py` (engine, data, backtest, live), `paperbot/web/static/tlsim.js` (page),
+`tests/test_tlsim.py`.
+
+## What the video teaches (watched frame by frame)
+
+- 0:28-3:30 intro: Setup #1 buy at a rising line's touch (bounce); Setup #2 buy after breaking a falling line; "we can't
+  just blindly enter a trade every time price touches or breaks a trendline": confluences are price action, stochastic,
+  breakout, market structure.
+- 3:40-6:36 **how to draw**: step 1 identify **major** swing points; step 2 connect at least 2 (rising under higher lows,
+  falling over lower highs), touching wicks or bodies, **whichever gets the most touch points**; more touches = stronger;
+  "trendlines should be treated as areas/zones, NOT fixed lines".
+- 6:38-10:54 **"High winrate trend line strategy"** (bounce): step 1 a valid line; step 2 wait for the entry signal:
+  (1) price hits the line area, (2) Stochastic crosses into oversold, (3) crosses back inside → BUY. Stochastic custom
+  settings %K length 5, %K smoothing 3, %D smoothing 3. Long example R:R 1.01 (stop under the touching wick); short
+  example (falling line + overbought, extra confluence of a horizontal resistance) R:R 2.01, stop above the touching
+  candles.
+- 10:56-11:42 warning: entering on a plain break is a "false breakout" risk; "a way to avoid this" →
+- 11:46-14:48 **"Trend line breakout strategy"**: 1 find an existing trend line; 2 market structure: trend momentum
+  weakening (lower lows, then a **higher low**; earlier breaks without it "were not valid entry points"); 3 a candle
+  breaks out and **closes above** the line ("broke out well above") → BUY; stop at the "trend line break" level; target
+  **2x**. Mirrored short: rising line, higher highs then a lower high, close below → SHORT, 2x.
+
+## The rules as coded (`Params` in tlsim.py)
+
+- Swing point: lower low (higher high) than the **5** candles each side, known only once those closed.
+- Line: through 2 swing points from the last **150** minutes, support rising / resistance falling, wick or body; valid
+  while no candle closes beyond it by more than the zone (**0.15 × ATR14**); touches = swing points within the zone.
+  Drawn: the valid line with the most touches, then the newest 2nd point, then the longest. Re-chosen each candle;
+  records when each line was drawn, replaced, broken or expired (`LineRec`).
+- **A, bounce** (entry at the close of candle i): price reached the line zone within the last 5 candles (after the line
+  was drawn); Stochastic %K crossed back above 20 (`K[i-1] < 20 <= K[i]`); close above the line. Stop =
+  min(lowest low of those candles, line) − 0.01. Short: falling line, %K back below 80, stop = max(highs, line) + 0.01.
+- **B, breakout**: current falling line; the second-to-last swing low since the line's start is the lowest, the last
+  one higher (higher low); a **green** candle closes above line + zone. Stop = line − 0.01. Short mirrored (lower high,
+  red candle below a rising line).
+- Chosen here (not in the video): entries on candles closing 9:45-15:30, flat by 15:55 (half days: 30/5 min before the
+  close); one trade at a time per strategy; risk ≥ $0.05; stop and target in one candle = stop; a gap past the stop or
+  target fills at the open; targets rounded to the cent and that exact price is used.
+- Variants: `A1` bounce 1:1, `A2` bounce 2:1, `B2` breakout 2:1.
+
+## Option pricing
+
+1 contract, 0DTE, strike = nearest dollar to the entry (the next strike if that one has no price), call for buy,
+put for sell. Alpaca 1-minute option candles (real trades): entry at the option's close on the entry minute (or the last
+trade within 3 min); exit at an estimate of its price **when SPY reached the stop/target** inside the exit minute: the
+level's place in SPY's high-low range that minute mapped onto the option's range (call with SPY, put against it); a gap
+exit uses the option's open; an end-of-day exit its close. $0.01 each way for the spread. Why not the minute's close: it
+showed a stopped call in profit after SPY bounced back within the minute. Alpaca's option feed has gaps (e.g. every
+contract missing 14:16-14:24 on Nov 25); a trade in a gap has no option price and isn't counted in dollars.
+
+## Backtest (`paperbot tl-sim [--days 40] [--end YYYY-MM-DD]`, or "Trend line backtest" on the Paper bot tab)
+
+Writes `logs/tlsim/days/<date>.json` (bars, stochastic, lines, signals, trades per variant), `logs/tlsim/summary.json`,
+and caches raw data in `logs/tlsim/cache/<date>.json` (SPY SIP minutes + option candles). Results, Oct 2 - Nov 27, 2026
+(40 days, 1 contract per trade):
+
+| Strategy | Trades | Win rate | Options | SPY points |
+|---|---|---|---|---|
+| A bounce 1:1 | 150 | 49% | +$190 | +7.58 |
+| A bounce 2:1 | 143 | 37% | +$800 | +18.09 |
+| B breakout 2:1 | 147 | 35% | −$394 | −3.53 |
+
+An independent script walked all 440 trades through the raw candles and option bars (entry candle, Stochastic cross,
+line side, stop/target, exit candle, option prices and P&L): no differences; no stop shows a profit, no target a loss.
+40 days is a small sample.
+
+## The page (Trend line sim tab, `tlsim.js`)
+
+- Pickers: strategy (A1/A2/B2, default A2), day (each with its trade count and P&L, or "Today, live").
+- Player: ⏮ first, ⇤ previous trade, ◀ back a candle, ▶ Play/❚❚ Pause, ▶ forward, ⇥ next trade, ⏭ last; speed 1× to 30×
+  candles a second; Follow (keep the newest candle in view); a slider to any candle. Keys: Space, ←/→ (Shift = 10),
+  Home/End. Buttons don't take focus (so Space toggles once).
+- Chart: candles up to the playhead; lines as known at that candle (green rising, red falling, circles on touches as they
+  became known, "N touches"; a broken line dashed grey for 20 minutes); Stochastic %K/%D with 20/80 lines; BUY call /
+  BUY put arrows; green target and red stop boxes from entry to exit; exit circles with the dollars.
+- Caption: what happened on this candle, in words (line drawn with its swing points, line broke, entry with contract and
+  price, exit with option dollars); otherwise the open trade's status. Side panel: backtest summary (click a row to switch),
+  the day's trades (click to jump), "What happened" log (click to jump), "How it works".
+- Data: `/api/tlsim`, `/api/tlsim/day?date=`, `/api/tlsim/live` (polled every 15 s in live mode; follows the newest
+  candle when the playhead was at the end).
+
+## Live paper simulation
+
+The web service's `alert_checks` thread calls `server.tl_live` once a minute 9:31-16:02 ET on trading days:
+`tlsim.live_step` runs the engine on today's closed regular-hours candles (`live_minutes`), opens a trade when a signal
+lands on the newest closed candle, closes it with the stored stop/target, and prices each at the option's latest quote
+(Alpaca indicative feed): bought at the ask, sold at the bid. State: `logs/tlsim/live-<date>.json`. Nothing is ordered.
+`live_view` gives the page today's lines/signals (recomputed) plus the trades as they were taken live. A weekend replay
+of Friday's minutes took the same trades at the same minutes as the backtest.

@@ -1,0 +1,73 @@
+# 7. Data files, config and services
+
+## `logs/` (gitignored; all on this Mac)
+
+| File | Written by | Read by | Holds |
+|---|---|---|---|
+| `<YYYY-MM-DD>.jsonl` | bot, scanner (journal.py) | web (Signals, Paper bot), replay, report | One JSON event per line: prompts, AI turns with tokens, tool calls, decisions, orders, fills, rejections, alerts, scanner `signal`s |
+| `HALT`, `HALT_ALL`, `HALT_<date>` | CLI, phone, web, protect.py | bot every tick | Kill switch |
+| `paperbot.lock` | bot | bot | One instance at a time |
+| `scan_state.json` | scanner | web (Dashboard, guard, coach, line keeper) | Each live symbol's candles, levels, signals, overlays, holdings and options, session |
+| `scan_chart_1m.json` | scanner | web `/api/chart` | 1-minute candles and order flow for the dashboard's 1m switch |
+| `live_symbols.json` | CLI / web / AI tool | scanner each check | The live scan's symbols |
+| `settings.json` | web Settings / Patterns | scanner, web | Runtime overrides over config.yaml `scan:` (`overrides.py`) |
+| `drawings.json` | web (`/api/drawings`), line keeper | charts, guard, alerts, coach | Lines per symbol |
+| `linekeeper.json` | line keeper | line keeper | Which auto lines it drew, which the owner moved/deleted, used first points |
+| `guard.json`, `guard_log.jsonl` | guard | web `/api/guard`, coach | Position statuses, verdicts, last 60 events, seen keys, broken EXITs, check-in slots / every event |
+| `coach.json`, `coach_log.jsonl` | AI read | web `/api/coach`, guard check-ins | Latest read per symbol, spend, status / every read |
+| `alerts.json`, `alerts_log.jsonl` | web Alerts tab / alert checks | web | Alerts / each match |
+| `watchlists.json` | web | web | Named watchlists |
+| `audit/<date>.json`, `audit_state.json` | audit | web Audit tab | Each signal's verdict, second source, follow-through |
+| `reports/` | outlook | web Report tab | Morning reports |
+| `tlsim/` | `tl-sim`, live step | web Trend line sim | `summary.json`, `days/`, `cache/`, `live-<date>.json` |
+| `rehearsal/` | `paperbot rehearse` | — | Dry-run journals |
+| `simcache/` | `simulate-exits` | it | Cached option bars |
+
+Outside the repo: `~/.config/paperbot/robinhood-oauth.json` (Robinhood tokens, mode 600);
+`~/Library/Logs/paperbot/{web,spy-live,bot,audit}.log` (service logs); `~/Library/LaunchAgents/com.paperbot.*.plist`.
+
+## Config files
+
+`config.yaml` (default profile), `config.scalp.yaml`, `config.aggressive.yaml` (the bot runs this one). Validated by
+`config.py` (Pydantic), which refuses values that disable a limit. `docs/PARAMETERS.md` explains every setting.
+Top-level blocks:
+
+- `options_feed: indicative`, `stock_feed: iex` (Alpaca free plan), `log_dir: logs`, `account_number`.
+- `schedule:` timezone America/New_York, `decision_interval_minutes` 15, `watch_interval_seconds` 30, `trading_start`
+  09:45, `trading_end` 15:45, `no_new_entries_after` 15:15.
+- `risk:` universe, caps (contracts 5, $2000/position, 3 positions, 2 same direction, 6 entries/day), daily loss 2%
+  (soft 1%), DTE 2-14, spread 10%, min hold 20 min, re-entry cooldown 30, risk/trade 0.5%, 3 losses in a row, entry
+  cooldown 5, quote age 60 s, blackouts, delta 0.30-0.70, OI ≥ 100, stop slippage 1.5×, theta ≤ 10%/day, earnings dates,
+  runaway limits (30 actions / 5 errors per 10 min).
+- `exits:` stop 35%, target 60%, close at 1 DTE, broker stop on, exit TTL 60 s, breakeven at +30%, trailing off, time
+  stop off, close-all off.
+- `orders:` entry offset 0.2 of the half-spread, entry TTL 5 min.
+- `llm:` provider groq, tool calls, candidates, proposals, per-provider blocks, `fallbacks`.
+- `alerts:` ntfy (ntfy.sh), dedupe 600 s.
+- `orderflow:` enabled, feed iex, check_mode filter, etc.
+- `scan:` everything the scanner and the web's background features use: watchlist, bar_minutes 5, cooldown 30, RSI
+  30/70, min_cross_atr 0.2, vwap_touch_atr 0.1, live_symbols [SPY], tick_seconds 10, sessions, pattern groups, log-only
+  patterns, candle_trend_atr 0.75, pattern geometry, coil settings, context settings, `qqe`/`sr_breaks`/`squeeze` on,
+  `line_keeper`, `ai_monitor*` (provider groq, model, fallbacks, daily tokens, minutes 10, effort).
+- `daily_report:` symbols and time (10:00 America/Chicago).
+- `strategy:` the plain-language strategy the AI is given.
+
+## `.env` (names only; values are secret, never commit)
+
+`ALPACA_API_KEY`, `ALPACA_SECRET_KEY` (paper), `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `GROQ_API_KEY`, `NTFY_TOPIC`,
+`NTFY_CONTROL_TOPIC`, `NTFY_TOKEN`, `HEALTHCHECK_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `ROBINHOOD_MCP_URL`,
+`ROBINHOOD_ACCOUNT_NUMBER`. A changed key in `.env` is picked up by the AI read within 15 s without a restart.
+
+## Services (launchd)
+
+| Job | Restart command |
+|---|---|
+| `com.paperbot.web` | `launchctl kickstart -k gui/$(id -u)/com.paperbot.web` |
+| `com.paperbot.spy-live` | `launchctl kickstart -k gui/$(id -u)/com.paperbot.spy-live` |
+| `com.paperbot.audit` | `launchctl kickstart -k gui/$(id -u)/com.paperbot.audit` |
+| `com.paperbot.bot` | `launchctl kickstart -k gui/$(id -u)/com.paperbot.bot` |
+
+If a job isn't loaded (after a reboot): `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.paperbot.X.plist`.
+`deploy/launchd/install.sh <profile>` installs web, spy-live and bot (and replaces older copies); `--uninstall` removes
+them. Which code a change needs restarted: scanner signal code → spy-live (and audit); web server, guard, line keeper,
+coach, chart data, tlsim live → web; bot code → bot. Static files → just reload the page.
