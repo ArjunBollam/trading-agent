@@ -1,0 +1,340 @@
+/* The Trend line sim page (paperbot/tlsim.py): replay any past day of SPY's 1-minute chart, or today's live, with the
+   trend lines drawing themselves as they were known at each candle, the BUY/SELL entries, stop and target boxes and the
+   exits. Paper only: nothing here, or in the server behind it, places an order. */
+
+const TL = {
+  summary: null, data: null, day: null, variant: "A2", k: 0, playing: false, timer: null, speed: 4, follow: true,
+  chart: null, candles: null, kLine: null, dLine: null, prim: null, idx: new Map(), events: [], started: false, liveTimer: null,
+};
+const TL_COLORS = { support: "#26a69a", resistance: "#ef5350" };
+const tlHM = (t) => etTime(new Date(t * 1000));
+
+// the lines, touches, trade boxes and labels, drawn over the candles (a Lightweight Charts series primitive)
+class TlDrawing {
+  constructor() { this.views = [{ zOrder: () => "top", renderer: () => ({ draw: (t) => this.draw(t) }) }]; }
+  attached({ chart, series, requestUpdate }) { this.chart = chart; this.series = series; this.requestUpdate = requestUpdate; }
+  detached() { this.chart = this.series = null; }
+  updateAllViews() {}
+  paneViews() { return this.views; }
+  update() { this.requestUpdate?.(); }
+  draw(target) {
+    const d = TL.data;
+    if (!this.chart || !d || !d.bars.length) return;
+    const ts = this.chart.timeScale(), k = TL.k, tk = d.bars[k][0];
+    const X = (L) => ts.logicalToCoordinate(L);
+    const Y = (p) => this.series.priceToCoordinate(p);
+    const timeAt = (L) => (L <= k ? d.bars[Math.max(0, Math.round(L))][0] : tk + (L - k) * 60);
+    const lineAt = (ln, L) => ln.p1 + ln.slope * (timeAt(L) - ln.t1) / 60;
+    target.useMediaCoordinateSpace(({ context: ctx }) => {
+      ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
+      // trade boxes: the target above (green) and the stop below (red) for a call, mirrored for a put
+      for (const t of tlTrades()) {
+        if (t.entry_t > tk) continue;
+        const a = TL.idx.get(t.entry_t), z = t.exit_t != null && t.exit_t <= tk ? TL.idx.get(t.exit_t) : k;
+        const x1 = X(a), x2 = X(Math.max(z, a + 1));
+        if (x1 == null || x2 == null) continue;
+        const ye = Y(t.entry), yt = Y(t.target), ys = Y(t.stop);
+        if (ye == null || yt == null || ys == null) continue;
+        ctx.fillStyle = "rgba(38,166,154,0.18)"; ctx.fillRect(x1, Math.min(ye, yt), x2 - x1, Math.abs(yt - ye));
+        ctx.fillStyle = "rgba(239,83,80,0.18)"; ctx.fillRect(x1, Math.min(ye, ys), x2 - x1, Math.abs(ys - ye));
+        ctx.strokeStyle = "rgba(200,200,200,0.6)"; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(x1, ye); ctx.lineTo(x2, ye); ctx.stroke(); ctx.setLineDash([]);
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#4fc0a8"; ctx.fillText(`target ${num(t.target)}`, x1 + 3, yt + (yt < ye ? 12 : -4));
+        ctx.fillStyle = "#f77c80"; ctx.fillText(`stop ${num(t.stop)}`, x1 + 3, ys + (ys > ye ? -4 : 12));
+      }
+      // the trend lines: the ones drawn by now, from their first point to just past the newest candle
+      for (const ln of d.lines) {
+        if (ln.born > tk) continue;
+        const current = ln.end == null || ln.end > tk;
+        const brokeRecently = ln.why === "broken" && ln.end <= tk && tk - ln.end <= 20 * 60;
+        if (!current && !brokeRecently) continue;
+        const a = TL.idx.get(ln.t1);
+        const z = current ? k + 6 : TL.idx.get(ln.end);
+        const x1 = X(a), x2 = X(z), y1 = Y(lineAt(ln, a)), y2 = Y(lineAt(ln, z));
+        if ([x1, x2, y1, y2].some((v) => v == null)) continue;
+        ctx.strokeStyle = current ? TL_COLORS[ln.side] : "#787b86";
+        ctx.lineWidth = current ? 2 : 1.5;
+        ctx.setLineDash(current ? [] : [6, 4]);
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]);
+        for (const [tt, known] of ln.touches) { // each swing point it touches, once it was known
+          if (known > tk || !TL.idx.has(tt)) continue;
+          const L = TL.idx.get(tt), x = X(L), y = Y(lineAt(ln, L));
+          if (x == null || y == null) continue;
+          ctx.strokeStyle = current ? TL_COLORS[ln.side] : "#787b86"; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.stroke();
+        }
+        const n = ln.touches.filter((q) => q[1] <= tk).length;
+        ctx.fillStyle = current ? TL_COLORS[ln.side] : "#787b86"; ctx.textAlign = "right";
+        ctx.fillText(current ? `${n} touches` : `broke ${tlHM(ln.end)}`, x2 - 4, y2 + (ln.side === "support" ? 14 : -6));
+      }
+    });
+  }
+}
+
+function tlTrades() {
+  return (TL.data?.trades?.[TL.variant] || []);
+}
+
+async function tlInit() {
+  if (TL.started) { tlRender(); return; }
+  TL.started = true;
+  await loadChartLibrary();
+  const box = $("#tl-chart");
+  TL.chart = LightweightCharts.createChart(box, {
+    autoSize: true,
+    layout: { background: { type: "solid", color: "#12161d" }, textColor: "#8a93a3", fontSize: 11 },
+    grid: { vertLines: { color: "#1a2029" }, horzLines: { color: "#1a2029" } },
+    rightPriceScale: { borderColor: "#232a36", minimumWidth: 70 },
+    timeScale: { borderColor: "#232a36", timeVisible: true, secondsVisible: false, rightOffset: 8,
+      tickMarkFormatter: (t) => tlHM(t) },
+    localization: { timeFormatter: (t) => tlHM(t) },
+    crosshair: { mode: 0 },
+  });
+  TL.candles = TL.chart.addCandlestickSeries({ upColor: "#22c55e", downColor: "#ef4444", borderVisible: false,
+    wickUpColor: "#22c55e", wickDownColor: "#ef4444", priceLineVisible: false });
+  TL.candles.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: 0.26 } });
+  TL.kLine = TL.chart.addLineSeries({ priceScaleId: "stoch", color: "#2962ff", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+  TL.dLine = TL.chart.addLineSeries({ priceScaleId: "stoch", color: "#ff9800", lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+  TL.chart.priceScale("stoch").applyOptions({ scaleMargins: { top: 0.8, bottom: 0.02 }, visible: false });
+  for (const [v, title] of [[80, "80 overbought"], [20, "20 oversold"]]) {
+    TL.kLine.createPriceLine({ price: v, color: "rgba(138,147,163,0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title });
+  }
+  TL.prim = new TlDrawing();
+  TL.candles.attachPrimitive(TL.prim);
+  tlWire();
+  try { TL.summary = await api("/api/tlsim"); } catch (e) { TL.summary = { ready: false, error: e.message }; }
+  tlFillDays();
+  tlSummary();
+  await tlLoadDay($("#tl-day").value);
+}
+
+function tlFillDays() {
+  const sel = $("#tl-day"), was = sel.value;
+  const days = (TL.summary?.days || []).slice().reverse();
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: ET });
+  const opts = [`<option value="live">Today, live${days[0]?.date === today ? "" : ` (${today})`}</option>`];
+  for (const d of days) {
+    const v = TL.variant, n = d[`${v}_n`], pnl = d[v];
+    const day = new Date(`${d.date}T12:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+    opts.push(`<option value="${d.date}">${day} · ${n} trade${n === 1 ? "" : "s"} ${n ? money(pnl) : ""}</option>`);
+  }
+  sel.innerHTML = opts.join("");
+  sel.value = was && [...sel.options].some((o) => o.value === was) ? was : (days[0]?.date || "live");
+}
+
+function tlSummary() {
+  const s = TL.summary;
+  const el = $("#tl-summary");
+  if (!s?.ready) {
+    el.innerHTML = `<p class="muted">No backtest yet. Run <b>Trend line backtest</b> on the Paper bot tab (or <code>paperbot tl-sim</code>): about a minute.</p>`;
+    return;
+  }
+  el.innerHTML = `<div class="muted small">${esc(s.from)} to ${esc(s.to)}, SPY 1-minute candles, 1 contract per trade, 0DTE at the strike nearest the entry</div>
+    <table class="grid tl-sum"><tr><th>Strategy</th><th>Trades</th><th>Win rate</th><th>Options</th><th>SPY</th></tr>` +
+    Object.entries(s.variants).map(([v, r]) => `<tr class="${v === TL.variant ? "on" : ""}" data-v="${v}" title="Wins are trades whose option closed above its entry. ${r.targets} hit the target, ${r.stops} the stop, ${r.timeouts} closed at the end of the day. Average win ${money(r.avg_win)}, average loss ${money(r.avg_loss)}, worst drawdown ${money(r.max_drawdown)}.${r.priced < r.trades ? ` ${r.trades - r.priced} trade(s) had no option price (a gap in the option data) and aren't counted in the dollars or win rate.` : ""}">
+      <td>${esc(r.name)}</td><td>${r.trades}</td><td>${r.win_rate == null ? "–" : r.win_rate + "%"}</td>
+      <td class="${r.dollars >= 0 ? "up" : "down"}">${money(r.dollars)}</td><td class="${r.spy_points >= 0 ? "up" : "down"}">${r.spy_points >= 0 ? "+" : ""}${num(r.spy_points)}</td></tr>`).join("") +
+    `</table><div class="muted small">A past result is not a promise: 40 days is a small sample, and the fills are approximations (see How it works).</div>`;
+  $$("#tl-summary tr[data-v]").forEach((tr) => tr.addEventListener("click", () => { $("#tl-variant").value = tr.dataset.v; tlSetVariant(tr.dataset.v); }));
+}
+
+async function tlLoadDay(day) {
+  tlPause();
+  clearInterval(TL.liveTimer); TL.liveTimer = null;
+  TL.day = day;
+  $("#tl-note").textContent = "Loading…";
+  let d;
+  try {
+    d = day === "live" ? await api("/api/tlsim/live") : await api(`/api/tlsim/day?date=${encodeURIComponent(day)}`);
+  } catch (e) { $("#tl-note").textContent = e.message; return; }
+  if (day === "live") {
+    TL.liveTimer = setInterval(tlRefreshLive, 15000);
+    if (!d.date || !d.bars?.length) {
+      TL.data = null; tlClear();
+      $("#tl-note").textContent = d.closed ? "The market is closed today: pick a past day, or come back from 9:30 ET (8:30 your time)."
+        : "No candles yet today: the first ones come from 9:30 ET.";
+      return;
+    }
+  }
+  tlSetData(d, true);
+}
+
+async function tlRefreshLive() {
+  if (TL.day !== "live" || activeTab() !== "tlsim" || document.hidden) return;
+  let d;
+  try { d = await api("/api/tlsim/live"); } catch { return; }
+  if (!d.bars?.length) return;
+  const atEnd = !TL.data || TL.k >= TL.data.bars.length - 1;
+  tlSetData(d, false, atEnd);
+}
+
+function tlSetData(d, fresh, toEnd = false) {
+  const keepT = TL.data?.bars[TL.k]?.[0];
+  TL.data = d;
+  TL.idx = new Map(d.bars.map((b, i) => [b[0], i]));
+  TL.events = tlEvents();
+  const n = d.bars.length;
+  $("#tl-scrub").max = Math.max(0, n - 1);
+  if (fresh) TL.k = d.live ? n - 1 : 0;
+  else if (toEnd) TL.k = n - 1;
+  else TL.k = Math.min(n - 1, TL.idx.get(keepT) ?? TL.k);
+  $("#tl-note").textContent = d.live
+    ? `Live: today's candles to ${tlHM(d.bars[n - 1][0])} ET. Trades are taken as each candle closes and priced on the option's quote then (bought at the ask, sold at the bid). Paper only, no orders.`
+    : `${d.date}: ${n} candles. Press Play, or step with ← and →.`;
+  tlDayTrades();
+  tlRender(true);
+}
+
+function tlClear() {
+  TL.candles?.setData([]); TL.kLine?.setData([]); TL.dLine?.setData([]); TL.candles?.setMarkers([]);
+  $("#tl-trades").innerHTML = ""; $("#tl-log").innerHTML = ""; $("#tl-clock").textContent = "";
+  TL.prim?.update();
+}
+
+// what happened, candle by candle, for the caption and the log
+function tlEvents() {
+  const d = TL.data, out = [];
+  for (const ln of d.lines) {
+    const i = TL.idx.get(ln.born);
+    if (i != null) out.push({ i, cls: ln.side, text: `Drew a ${esc(ln.text)}.` });
+    if (ln.why === "broken" && TL.idx.has(ln.end)) {
+      const j = TL.idx.get(ln.end), b = d.bars[j];
+      out.push({ i: j, cls: "muted", text: `The ${ln.side === "support" ? "rising" : "falling"} line broke: the ${tlHM(b[0])} candle closed at ${num(b[4])}, ${ln.side === "support" ? "below" : "above"} it.` });
+    }
+  }
+  for (const t of tlTrades()) {
+    const i = TL.idx.get(t.entry_t), o = t.option;
+    const what = t.side === "long" ? "BUY 1 call" : "BUY 1 put";
+    out.push({ i, cls: t.side === "long" ? "up" : "down", trade: t,
+      text: `${esc(t.text)} → <b>${what}${o ? ` ${o.strike} (${esc(o.symbol)})` : ""}</b>${o?.entry != null ? ` at $${num(o.entry)}` : " (no option price)"}; stop ${num(t.stop)}, target ${num(t.target)} (risk ${num(t.risk)} on SPY).` });
+    if (t.exit_t != null && TL.idx.has(t.exit_t)) {
+      const why = { stop: "Stop hit", target: "Target reached", time: "Closed at the end of the day" }[t.why];
+      out.push({ i: TL.idx.get(t.exit_t), cls: t.option?.pnl > 0 ? "up" : "down", trade: t,
+        text: `${why} at ${num(t.exit)} on SPY (${t.spy_pnl >= 0 ? "+" : ""}${num(t.spy_pnl)}): option sold at ${o?.exit != null ? "$" + num(o.exit) : "–"}, <b>${o?.pnl != null ? money(o.pnl) : "no option price"}</b>.` });
+    }
+  }
+  return out.sort((a, b) => a.i - b.i);
+}
+
+function tlDayTrades() {
+  const rows = tlTrades();
+  $("#tl-trades").innerHTML = rows.length ? `<table class="grid tl-list"><tr><th>In</th><th></th><th>Contract</th><th>Out</th><th>Why</th><th>P&L</th></tr>` +
+    rows.map((t) => { const o = t.option || {};
+      return `<tr data-i="${TL.idx.get(t.entry_t)}" title="${esc(t.text)}"><td>${tlHM(t.entry_t)}</td><td class="${t.side === "long" ? "up" : "down"}">${t.side === "long" ? "Call" : "Put"}</td>
+        <td>${o.strike ?? "–"} ${o.entry != null ? "@" + num(o.entry) : ""}</td><td>${t.exit_t ? tlHM(t.exit_t) : "open"}${o.exit != null ? " @" + num(o.exit) : ""}</td>
+        <td>${t.why || ""}</td><td class="${(o.pnl ?? 0) >= 0 ? "up" : "down"}">${o.pnl != null ? money(o.pnl) : "–"}</td></tr>`; }).join("") +
+    `<tr class="total"><td colspan="5">Day</td><td>${money(rows.reduce((s, t) => s + (t.option?.pnl || 0), 0))}</td></tr></table>`
+    : `<p class="muted">No trades for this strategy on this day.</p>`;
+  $$("#tl-trades tr[data-i]").forEach((tr) => tr.addEventListener("click", () => tlGo(Number(tr.dataset.i))));
+}
+
+function tlRender(rescale = false) {
+  const d = TL.data;
+  if (!d || !d.bars.length) return;
+  const k = TL.k, tk = d.bars[k][0];
+  const shown = d.bars.slice(0, k + 1);
+  TL.candles.setData(shown.map((b) => ({ time: b[0], open: b[1], high: b[2], low: b[3], close: b[4] })));
+  const st = d.stoch.slice(0, k + 1);
+  TL.kLine.setData(shown.map((b, i) => (st[i]?.[0] != null ? { time: b[0], value: st[i][0] } : { time: b[0] })));
+  TL.dLine.setData(shown.map((b, i) => (st[i]?.[1] != null ? { time: b[0], value: st[i][1] } : { time: b[0] })));
+  const marks = [];
+  for (const t of tlTrades()) {
+    if (t.entry_t > tk) continue;
+    const call = t.side === "long";
+    marks.push({ time: t.entry_t, position: call ? "belowBar" : "aboveBar", color: call ? "#22c55e" : "#ef4444",
+      shape: call ? "arrowUp" : "arrowDown", text: `${call ? "BUY call" : "BUY put"}${t.option?.strike ? " " + t.option.strike : ""}` });
+    if (t.exit_t != null && t.exit_t <= tk) {
+      const pnl = t.option?.pnl;
+      marks.push({ time: t.exit_t, position: call ? "aboveBar" : "belowBar", color: (pnl ?? t.spy_pnl) > 0 ? "#22c55e" : "#ef4444",
+        shape: "circle", text: `${t.why === "target" ? "Target" : t.why === "stop" ? "Stop" : "Close"} ${pnl != null ? money(pnl) : ""}` });
+    }
+  }
+  marks.sort((a, b) => a.time - b.time);
+  TL.candles.setMarkers(marks);
+  if (TL.follow || rescale) TL.chart.timeScale().setVisibleLogicalRange({ from: Math.max(-2, k - 110), to: Math.max(k + 10, 60) });
+  TL.prim.update();
+  const b = d.bars[k];
+  $("#tl-clock").innerHTML = `<b>${tlHM(b[0])}</b> ET · candle ${k + 1} of ${d.bars.length} · O ${num(b[1])} H ${num(b[2])} L ${num(b[3])} C ${num(b[4])}` +
+    (st[k]?.[0] != null ? ` · Stoch ${num(st[k][0], 0)}` : "");
+  $("#tl-scrub").value = k;
+  const now = TL.events.filter((e) => e.i === k);
+  $("#tl-caption").innerHTML = now.length ? now.map((e) => `<div class="${e.cls}">${tlHM(d.bars[e.i][0])} ${e.text}</div>`).join("")
+    : `<div class="muted">${tlOpenText(tk) || "Watching the lines…"}</div>`;
+  const past = TL.events.filter((e) => e.i <= k).slice(-40).reverse();
+  $("#tl-log").innerHTML = past.map((e) => `<div class="tl-ev ${e.cls}" data-i="${e.i}"><span class="muted">${tlHM(d.bars[e.i][0])}</span> ${e.text}</div>`).join("");
+  $$("#tl-log .tl-ev").forEach((el) => el.addEventListener("click", () => tlGo(Number(el.dataset.i))));
+  $("#tl-play").textContent = TL.playing ? "❚❚ Pause" : "▶ Play";
+}
+
+function tlOpenText(tk) {
+  const t = tlTrades().find((x) => x.entry_t <= tk && (x.exit_t == null || x.exit_t > tk));
+  if (!t) return "";
+  const b = TL.data.bars[TL.k];
+  const move = t.side === "long" ? b[4] - t.entry : t.entry - b[4];
+  return `In a ${t.side === "long" ? "call" : "put"} since ${tlHM(t.entry_t)}: SPY ${num(b[4])}, ${move >= 0 ? "+" : ""}${num(move)} from the entry; stop ${num(t.stop)}, target ${num(t.target)}.`;
+}
+
+function tlGo(k) {
+  if (!TL.data) return;
+  TL.k = Math.max(0, Math.min(TL.data.bars.length - 1, k));
+  tlRender();
+}
+
+function tlPlay() {
+  if (!TL.data) return;
+  if (TL.k >= TL.data.bars.length - 1 && !TL.data.live) TL.k = 0;
+  TL.playing = true;
+  clearInterval(TL.timer);
+  TL.timer = setInterval(() => {
+    if (!TL.data || TL.k >= TL.data.bars.length - 1) { if (!TL.data?.live) tlPause(); return; }
+    TL.k++; tlRender();
+  }, 1000 / TL.speed);
+  tlRender();
+}
+
+function tlPause() {
+  TL.playing = false;
+  clearInterval(TL.timer); TL.timer = null;
+  if ($("#tl-play")) $("#tl-play").textContent = "▶ Play";
+}
+
+function tlJumpTrade(dir) {
+  const stops = [...new Set(TL.events.filter((e) => e.trade).map((e) => e.i))].sort((a, b) => a - b);
+  const next = dir > 0 ? stops.find((i) => i > TL.k) : stops.reverse().find((i) => i < TL.k);
+  if (next != null) tlGo(next);
+}
+
+function tlSetVariant(v) {
+  TL.variant = v;
+  tlFillDays(); tlSummary();
+  if (TL.data) { TL.events = tlEvents(); tlDayTrades(); tlRender(); }
+}
+
+function tlWire() {
+  $("#tl-variant").addEventListener("change", (e) => tlSetVariant(e.target.value));
+  $("#tl-day").addEventListener("change", (e) => tlLoadDay(e.target.value));
+  $("#tl-play").addEventListener("click", () => (TL.playing ? tlPause() : tlPlay()));
+  $("#tl-back").addEventListener("click", () => { tlPause(); tlGo(TL.k - 1); });
+  $("#tl-fwd").addEventListener("click", () => { tlPause(); tlGo(TL.k + 1); });
+  $("#tl-start").addEventListener("click", () => { tlPause(); tlGo(0); });
+  $("#tl-end").addEventListener("click", () => { tlPause(); tlGo(Infinity); });
+  $("#tl-prev").addEventListener("click", () => { tlPause(); tlJumpTrade(-1); });
+  $("#tl-next").addEventListener("click", () => { tlPause(); tlJumpTrade(1); });
+  $("#tl-speed").addEventListener("change", (e) => { TL.speed = Number(e.target.value); if (TL.playing) tlPlay(); });
+  $("#tl-follow").addEventListener("change", (e) => { TL.follow = e.target.checked; tlRender(true); });
+  $("#tl-scrub").addEventListener("input", (e) => { tlPause(); tlGo(Number(e.target.value)); });
+  // the buttons don't keep the keyboard's focus, so Space after a click plays or pauses once, not twice
+  $(".tl-player").addEventListener("mousedown", (e) => e.preventDefault());
+  document.addEventListener("keydown", (e) => {
+    if (activeTab() !== "tlsim" || e.target.closest?.("input, select, textarea")) return;
+    if (e.key === " ") { e.preventDefault(); TL.playing ? tlPause() : tlPlay(); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); tlPause(); tlGo(TL.k + (e.shiftKey ? 10 : 1)); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); tlPause(); tlGo(TL.k - (e.shiftKey ? 10 : 1)); }
+    else if (e.key === "Home") { tlPause(); tlGo(0); }
+    else if (e.key === "End") { tlPause(); tlGo(Infinity); }
+  });
+}
+
+loaders.tlsim = () => { tlInit().catch((e) => { $("#tl-note").textContent = e.message; }); };
+if (activeTab() === "tlsim") loaders.tlsim();

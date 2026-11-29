@@ -496,3 +496,28 @@ nav .dot[hidden] { display: none; }
 .ct-ai li.for { color: #26a69a; }
 .ct-ai li.against { color: #ef5350; }
 .ct-ai-more { line-height: 1.4; }
+
+/* the Trend line sim page (tlsim.js) */
+.tl-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-bottom: 8px; }
+.tl-bar select { padding: 4px 8px; font-size: 13px; }
+.tl-player button { font-size: 13px; padding: 5px 10px; color: var(--text); }
+.tl-player .tl-play { min-width: 84px; background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+#tl-scrub { width: 100%; margin: 0 0 8px; accent-color: var(--accent); }
+.tl-layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 14px; align-items: start; }
+#tl-chart { height: 62vh; min-height: 420px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.tl-caption { min-height: 44px; margin: 8px 0 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel); font-size: 13px; line-height: 1.45; }
+.tl-caption > div + div { margin-top: 4px; }
+.tl-caption .support, .tl-log .support { color: #4fc0a8; }
+.tl-caption .resistance, .tl-log .resistance { color: #f77c80; }
+.tl-side .panel { padding: 10px 12px; }
+.tl-side h3 { margin: 0 0 6px; font-size: 13px; }
+table.tl-sum td, table.tl-list td { padding: 4px 6px; }
+table.tl-sum tr[data-v], table.tl-list tr[data-i] { cursor: pointer; }
+table.tl-sum tr.on td { background: var(--accent-bg); }
+table.tl-list tr.total td { font-weight: 600; }
+.tl-log { max-height: 34vh; overflow: auto; font-size: 12px; line-height: 1.4; }
+.tl-ev { padding: 4px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+.tl-ev.up b, .tl-ev.down b { color: inherit; }
+.tl-rules p { margin: 6px 0; line-height: 1.45; }
+@media (max-width: 1100px) { .tl-layout { grid-template-columns: 1fr; } }

@@ -354,6 +354,30 @@ def patterns_command(args, config_path: Path) -> int:
     return 0
 
 
+def tl_sim_command(args, config_path: Path) -> int:
+    """The trend line strategy on past days (paperbot/tlsim.py): writes logs/tlsim/, which the Trend line sim page shows."""
+    import os
+    from datetime import date as d_, datetime as dt_, timedelta as td_
+
+    from . import tlsim
+    from .config import Config, load_dotenv
+
+    load_dotenv(config_path.parent / ".env")
+    cfg = Config.load(config_path)
+    out = cfg.log_dir / "tlsim"
+    data = tlsim.Data(os.environ.get("ALPACA_API_KEY", ""), os.environ.get("ALPACA_SECRET_KEY", ""), out / "cache")
+    end = d_.fromisoformat(args.end) if args.end else dt_.now(tlsim.ET).date() - td_(days=1)
+    days = data.sessions(end, args.days)
+    print(f"Trend line strategy on SPY, {len(days)} trading days, {days[0][0]} to {days[-1][0]} (read-only, no orders)")
+    summary = tlsim.backtest(data, days, out)
+    for v, r in summary["variants"].items():
+        rate = f"{r['win_rate']:.0f}%" if r["win_rate"] is not None else "-"
+        print(f"{r['name']:26} {r['trades']:4} trades ({r['priced']} with option prices), win rate {rate}, "
+              f"options {r['dollars']:+,.0f} $, SPY {r['spy_points']:+.2f} points")
+    print(f"Written to {out}; open the Trend line sim page to replay any day.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="paperbot", description="Paper-trading options agent.")
     parser.add_argument("--config", default="config.yaml", help="path to config.yaml (default: ./config.yaml)")
@@ -404,6 +428,9 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("--tick", type=int, metavar="SECONDS",
                       help="with --live, also check the live price every SECONDS between bar closes and alert "
                            "level crosses inside the forming bar (overrides scan.tick_seconds)")
+    tl = sub.add_parser("tl-sim", help="backtest the trend line strategy on SPY 1-minute candles with 0DTE option prices (read-only)")
+    tl.add_argument("--days", type=int, default=40, help="past trading days (default 40)")
+    tl.add_argument("--end", default="", help="the last day, YYYY-MM-DD (default: the last trading day before today)")
     aud = sub.add_parser("audit", help="check today's signals: is each right, does a second source agree, what came next (read-only)")
     aud.add_argument("--live", action="store_true", help="keep checking, once a minute, and alert your phone about a wrong one")
     aud.add_argument("--no-alerts", action="store_true", help="with --live: don't alert your phone")
@@ -479,6 +506,8 @@ def main(argv: list[str] | None = None) -> int:
         return orderflow_command(args, config_path)
     if args.command == "outlook":
         return outlook_command(args, config_path)
+    if args.command == "tl-sim":
+        return tl_sim_command(args, config_path)
     if args.command == "audit":
         return audit_command(args, config_path)
     if args.command == "patterns":

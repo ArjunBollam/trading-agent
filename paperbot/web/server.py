@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 from datetime import date, datetime, timedelta
+from datetime import time as time_of
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -81,6 +82,8 @@ COMMANDS = {
     "preflight": {"args": ["preflight"], "label": "Preflight", "about": "Pre-open checklist: broker, account, clock, AI, config"},
     "simulate-exits": {"args": ["simulate-exits"], "label": "Simulate exits",
                        "about": "Exit settings compared on historical option prices (read-only)"},
+    "tl-sim": {"args": ["tl-sim"], "label": "Trend line backtest",
+               "about": "The trend line strategy on the last 40 days of SPY 1-minute candles with 0DTE option prices (read-only)"},
     "rehearse": {"args": ["rehearse"], "label": "Rehearse", "about": "One full cycle on real data and the AI; never trades (uses AI tokens)"},
     "scan": {"args": ["scan", "--no-alerts", "--catch-up"], "label": "Scan now",
              "about": "Every signal since the open on your Robinhood positions; print only (read-only)"},
@@ -122,6 +125,8 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
 
     def cfg() -> Config:
         return Config.load(config_path)  # read fresh: config.yaml may have been edited
+
+    held_live: dict = {}  # the trend line sim's live view, for 10 seconds
 
     def overrides(c: Config) -> Overrides:
         return Overrides(c.log_dir / "settings.json", c.scan)
@@ -532,6 +537,41 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
         g.pop("seen", None)
         return JSONResponse(g)
 
+    async def tlsim_summary(request: Request) -> Response:
+        """The trend line strategy's backtest (paperbot/tlsim.py, `paperbot tl-sim`): each strategy's totals and days."""
+        try:
+            return JSONResponse(json.loads((cfg().log_dir / "tlsim" / "summary.json").read_text()) | {"ready": True})
+        except (OSError, ValueError):
+            return JSONResponse({"ready": False})
+
+    async def tlsim_day(request: Request) -> Response:
+        """One past day of the backtest: its candles, the lines as they were drawn, the signals and the trades."""
+        day = request.query_params.get("date", "")
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            return error("date must be YYYY-MM-DD")
+        try:
+            return JSONResponse(json.loads((cfg().log_dir / "tlsim" / "days" / f"{day}.json").read_text()))
+        except (OSError, ValueError):
+            return error(f"no backtest for {day}: run it from the Paper bot tab (Trend line backtest)", 404)
+
+    async def tlsim_live(request: Request) -> Response:
+        """Today's session so far: the lines and signals from its candles, and the paper trades taken live."""
+        from .. import tlsim
+
+        c = cfg()
+        now = datetime.now(c.schedule.tz)
+        hit = held_live.get("view")
+        if hit and (now - hit[0]).total_seconds() < 10:
+            return JSONResponse(hit[1])
+        close = await run_in_threadpool(today_close, now)
+        if close is None:
+            return JSONResponse({"date": None, "live": True, "closed": True})
+        bars, _ = await run_in_threadpool(data(c).minutes, "SPY", 1)
+        view = tlsim.live_view(c.log_dir / "tlsim", tlsim.regular_bars(bars, now.date(), close.time(), now), close.time())
+        view["close"] = f"{close:%H:%M}"
+        held_live["view"] = (now, view)
+        return JSONResponse(view)
+
     async def studies_view(request: Request) -> Response:
         return JSONResponse({"studies": study_catalog()})
 
@@ -635,6 +675,9 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
         Route("/api/chart-data", chart_data, methods=["POST"]),
         Route("/api/studies", studies_view),
         Route("/api/guard", guard_view),
+        Route("/api/tlsim", tlsim_summary),
+        Route("/api/tlsim/day", tlsim_day),
+        Route("/api/tlsim/live", tlsim_live),
         Route("/api/coach", coach_view),
         Route("/api/drawings", drawings_view, methods=["GET", "POST"]),
         Route("/api/watchlists", watchlists_view, methods=["GET", "POST"]),
@@ -721,6 +764,33 @@ def today_close(now: datetime, held: dict = {}) -> datetime | None:  # noqa: B00
     return held["close"]
 
 
+def tl_live(c: Config, now: datetime, held: dict = {}) -> None:  # noqa: B006 - one quote client per process
+    """One minute of the trend line strategy's live paper simulation (paperbot/tlsim.py live_step)."""
+    from .. import tlsim
+
+    close = today_close(now)
+    if close is None or now > close + timedelta(minutes=2):
+        return
+    if "options" not in held:
+        from alpaca.data.historical.option import OptionHistoricalDataClient
+
+        held["options"] = OptionHistoricalDataClient(os.environ.get("ALPACA_API_KEY", ""), os.environ.get("ALPACA_SECRET_KEY", ""))
+
+    def quote(sym: str):
+        from alpaca.data.enums import OptionsFeed
+        from alpaca.data.requests import OptionLatestQuoteRequest
+
+        try:
+            q = held["options"].get_option_latest_quote(OptionLatestQuoteRequest(symbol_or_symbols=[sym], feed=OptionsFeed.INDICATIVE))[sym]
+            return (float(q.bid_price), float(q.ask_price)) if q.ask_price else None
+        except Exception:
+            return None
+
+    bars, _ = market_for(c).minutes("SPY", 1)
+    for said in tlsim.live_step(c.log_dir / "tlsim", tlsim.regular_bars(bars, now.date(), close.time(), now), now, close.time(), quote):
+        print(f"{now:%H:%M:%S} trend line sim: {said}", flush=True)
+
+
 def alert_checks(config_path: Path, sleep=time.sleep) -> None:
     """Check the page's alerts every 15 seconds while there's trading (4:00 to 20:00 on weekdays)."""
     from ..journal import Journal
@@ -756,6 +826,13 @@ def alert_checks(config_path: Path, sleep=time.sleep) -> None:
                             print(f"{now:%H:%M:%S} lines: {said}", flush=True)
                     except Exception as e:  # one symbol's candles failing doesn't stop the rest
                         print(f"line keeper {sym}: {e!r}", flush=True)
+            # the trend line strategy, live on SPY's 1-minute candles: paper trades only, priced on the latest quote
+            if kept.get("tl") != minute and now.second >= 8 and now.weekday() < 5 and time_of(9, 31) <= now.time() <= time_of(16, 2):
+                kept["tl"] = minute
+                try:
+                    tl_live(c, now)
+                except Exception as e:
+                    print(f"trend line sim: {e!r}", flush=True)
             # the position guard: your positions (from the scanner) against the lines on their symbols, around the clock
             if (state.get("holdings") or state.get("options")) and alerting.checking_hours(now, True):
                 m, lines_store = market_for(c), Drawings(c.log_dir / "drawings.json")

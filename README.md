@@ -67,7 +67,7 @@ the order-flow panel underneath: every candle's delta (bars) and the session's c
 - **Any LLM, with automatic fallback.** Claude, Grok, Groq, Gemini or OpenRouter. When one model
   hits its rate limit or daily token budget, the next one answers.
 - **Built to be trusted.** Kill switches, a daily loss limit, runaway-order protection, a journal
-  of every decision, order and fill, and 514 tests that run against a fake broker and scripted AI
+  of every decision, order and fill, and 535 tests that run against a fake broker and scripted AI
   replies.
 
 **Tech:** Python 3.13 · LangGraph · Anthropic and OpenAI-compatible APIs · Alpaca API ·
@@ -736,6 +736,49 @@ still holding; the stop goes just past the opposing line.
   closes, so a 5-minute candle can hold a 1-minute EXIT and, minutes later, a 1-minute With you. They show on charts of
   15 minutes or less: on a daily candle a day of them is noise (the card has the verdict on any chart). When a pass can't
   get candles (no connection), the card says "Not checked" with the time, rather than a line status it doesn't have.
+
+### Trend line sim ([tlsim.py](paperbot/tlsim.py))
+
+The two trend line setups from RdY Investments' reel *Understanding Trend Lines in Trading* (Instagram, Oct 25, 2025),
+tested on SPY's 1-minute candles with 0DTE options, and replayed like a video on the **Trend line sim** tab.
+
+- **The lines**, drawn by code the way the video draws them. Swing points are candles with a lower low (higher high)
+  than the 5 candles on each side, known once those have closed. A line goes through two of them from the last 150
+  minutes: rising under the lows, falling over the highs, through wicks or bodies, whichever touches more. The one drawn
+  is the one with the most touches that no candle has closed through. A line is a zone, 0.15 ATR each side. Each line
+  uses only candles that had closed by then; a test cuts each day at several candles and checks that nothing changes.
+- **A, the bounce:** price reaches the line and the Stochastic (%K 5, smoothing 3, %D 3, the video's settings) dips below
+  20 and crosses back above it: buy a call. Mirrored at a falling line with 80: buy a put. The stop goes under the line
+  and the wick that touched it; the target is 1 or 2 times the risk (both are tested).
+- **B, the breakout:** a falling line; a higher low after the lowest low under it; a green candle closes above the line,
+  past its zone: buy a call. Mirrored with a lower high and a rising line: buy a put. The stop is where it broke the
+  line; the target is 2 times the risk.
+- **Not in the video, chosen here:**
+  - Entries on candles closing 9:45 to 15:30, and everything closed by 15:55 (30 and 5 minutes before a half day's
+    close). One trade at a time.
+  - One 0DTE contract at the strike nearest the entry, bought at its 1-minute close and sold when SPY reached the stop
+    or target: that level's place in SPY's range that minute, put on the option's range. A cent each way covers the
+    spread. A trade in a gap of the option data (Alpaca's feed has a few) gets no option price and isn't counted in
+    the dollars.
+- **The backtest:** `paperbot tl-sim` (or **Trend line backtest** on the Paper bot tab) runs the last 40 trading days and
+  writes `logs/tlsim/`. Oct 2 to Nov 27, 2026, 1 contract per trade:
+
+  | Strategy | Trades | Win rate | Options | SPY points |
+  |---|---|---|---|---|
+  | A, bounce, 1:1 | 150 | 49% | +$190 | +7.58 |
+  | A, bounce, 2:1 | 143 | 37% | +$800 | +18.09 |
+  | B, breakout, 2:1 | 147 | 35% | −$394 | −3.53 |
+
+  Forty days is a small sample. A win rate under 50% can still make money when wins are bigger than losses (2:1). An
+  independent check walked every one of the 440 trades through the raw candles and option prices, and none differed.
+- **The player:** pick a strategy and a day, then Play, Pause, step a candle back or forward (← →, Shift for 10), jump to
+  the previous or next trade, drag the slider, or change the speed (1× to 30× candles a second). Lines draw themselves
+  as they were known at each candle, with their touches. You see BUY call and BUY put arrows, the stop and target boxes,
+  and the exits with the option's dollars. The caption says why each thing happened, and the side panel has the
+  day's trades and every event; click one to jump there.
+- **Live:** "Today, live" runs the same rules on today's candles as they close. Every minute from 9:31 the web service
+  takes paper trades, priced on the option's quote at that moment: bought at the ask, sold at the bid
+  (`logs/tlsim/live-<date>.json`). Nothing is ordered anywhere.
 
 Nothing here places an order: paperbot only paper trades on Alpaca, and never trades on Robinhood.
 

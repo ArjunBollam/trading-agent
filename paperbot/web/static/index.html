@@ -8,6 +8,7 @@
   <script>window.PAPERBOT_TOKEN = "{{TOKEN}}"; window.PAPERBOT_VERSION = "{{V}}";</script>
   <script src="/static/app.js?v={{V}}" defer></script>
   <script src="/static/charts.js?v={{V}}" defer></script>
+  <script src="/static/tlsim.js?v={{V}}" defer></script>
 </head>
 <body>
   <header class="top">
@@ -19,6 +20,7 @@
       <button data-tab="signals">Signals</button>
       <button data-tab="audit">Audit</button>
       <button data-tab="alerts">Alerts<span class="dot" id="alerts-dot" hidden></span></button>
+      <button data-tab="tlsim">Trend line sim</button>
       <button data-tab="patterns">Patterns</button>
       <button data-tab="settings">Settings</button>
       <button data-tab="bot">Paper bot</button>
@@ -329,6 +331,69 @@
     </section>
 
     <!-- Patterns -->
+    <section id="tab-tlsim" class="tab">
+      <div class="tl-bar">
+        <select id="tl-variant" title="Which strategy's trades to show">
+          <option value="A1">A: bounce, 1:1 target</option>
+          <option value="A2" selected>A: bounce, 2:1 target</option>
+          <option value="B2">B: breakout, 2:1 target</option>
+        </select>
+        <select id="tl-day" title="A past day of the backtest, or today live"></select>
+        <span class="seg tl-player" role="group" aria-label="Player">
+          <button type="button" id="tl-start" title="First candle (Home)">⏮</button>
+          <button type="button" id="tl-prev" title="Previous entry or exit">⇤ Trade</button>
+          <button type="button" id="tl-back" title="Back one candle (←, Shift+← for 10)">◀</button>
+          <button type="button" id="tl-play" class="tl-play" title="Play or pause (Space)">▶ Play</button>
+          <button type="button" id="tl-fwd" title="Forward one candle (→, Shift+→ for 10)">▶</button>
+          <button type="button" id="tl-next" title="Next entry or exit">Trade ⇥</button>
+          <button type="button" id="tl-end" title="Last candle (End)">⏭</button>
+        </span>
+        <select id="tl-speed" title="Candles per second">
+          <option value="1">1×</option><option value="2">2×</option><option value="4" selected>4×</option>
+          <option value="8">8×</option><option value="15">15×</option><option value="30">30×</option>
+        </select>
+        <label class="overlay-toggle" title="Keep the newest candle in view"><input type="checkbox" id="tl-follow" checked> Follow</label>
+        <span id="tl-clock" class="muted"></span>
+      </div>
+      <input type="range" id="tl-scrub" min="0" max="0" value="0" title="Drag to any candle">
+      <div class="tl-layout">
+        <div class="tl-main">
+          <div id="tl-chart"></div>
+          <div id="tl-caption" class="tl-caption"></div>
+          <div id="tl-note" class="muted small"></div>
+        </div>
+        <aside class="tl-side">
+          <div class="panel"><h3>Backtest</h3><div id="tl-summary"></div></div>
+          <div class="panel"><h3>This day's trades</h3><div id="tl-trades"></div></div>
+          <div class="panel"><h3>What happened</h3><div id="tl-log" class="tl-log"></div></div>
+          <details class="panel">
+            <summary><b>How it works</b></summary>
+            <div class="tl-rules small">
+              <p>From RdY Investments' reel <i>Understanding Trend Lines in Trading</i>. Paper only: nothing is ordered.</p>
+              <p><b>Lines.</b> Swing points are candles with a lower low (higher high) than the 5 candles on each side, known
+                once those have closed. The line drawn is the one through two of them, from the last 150 minutes, with the
+                most touches that no candle has closed through: rising under the lows (green), falling over the highs
+                (red), through wicks or bodies, whichever touches more. A line is a zone: 0.15 ATR each side. Each line
+                uses only candles that had closed by then.</p>
+              <p><b>A, the bounce.</b> Price reaches a line; the Stochastic (%K 5, 3, %D 3) dips below 20 and crosses back
+                above it: buy a call (mirrored at a falling line with 80: buy a put). Stop under the line and the wick that
+                touched it; target 1 or 2 times the risk.</p>
+              <p><b>B, the breakout.</b> A falling line; a higher low after the lowest low under it; a green candle closes
+                above the line past its zone: buy a call (mirrored: a lower high, a red candle closing below a rising line:
+                buy a put). Stop where it broke the line; target 2 times the risk.</p>
+              <p><b>Chosen here, not in the video.</b> Entries on candles closing 9:45 to 15:30, everything closed by 15:55
+                (30 and 5 minutes before a half day's close). One trade at a time. A stop and a target in one candle count
+                as the stop. One 0DTE contract at the strike nearest the entry, bought at its close on the entry candle.
+                Sold at an estimate of its price when SPY reached the stop or target inside the exit candle: that level's
+                place in SPY's high-low range that minute, put on the option's range that minute (its close could show a
+                stopped call in profit, after SPY bounced back). A cent each way for the spread. Live: priced on the
+                option's quote when the candle closes, bought at the ask and sold at the bid.</p>
+            </div>
+          </details>
+        </aside>
+      </div>
+    </section>
+
     <section id="tab-patterns" class="tab">
       <div class="toolbar">
         <span class="label">Groups</span>
