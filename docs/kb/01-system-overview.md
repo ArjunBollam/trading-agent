@@ -104,4 +104,4 @@ Web and charts:
 - `guard.py` the position guard. `coach.py` the AI read. `alerts.py` page alerts. `watchlists.py`.
 - `tlsim.py` the trend line strategy simulator.
 
-Tests: `tests/` (535 tests) use a fake broker, scripted AI replies and recorded candles; no network.
+Tests: `tests/` (547 tests) use a fake broker, scripted AI replies and recorded candles; no network.

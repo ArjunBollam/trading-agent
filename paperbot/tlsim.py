@@ -38,8 +38,10 @@ from .features import Bar
 
 ET = ZoneInfo("America/New_York")
 SOURCE = "RdY Investments, \"Understanding Trend Lines in Trading\" (Instagram reel, 2025-10-25)"
-VARIANTS = {"A1": ("A", 1.0), "A2": ("A", 2.0), "B2": ("B", 2.0)}
-NAMES = {"A1": "A: bounce, 1:1 target", "A2": "A: bounce, 2:1 target", "B2": "B: breakout, 2:1 target"}
+VARIANTS = {"A1": ("A", 1.0), "A2": ("A", 2.0), "B2": ("B", 2.0), "C": ("C", 0.0), "T": ("T", 0.0)}  # C, T: no target, they ride the lines
+NAMES = {"A1": "A: bounce, 1:1 target", "A2": "A: bounce, 2:1 target", "B2": "B: breakout, 2:1 target",
+         "C": "C: break and retest (Charts tab)", "T": "Tori Trades: break and retest, auto lines"}
+AUTO_WINDOW = 150  # minutes of candles Tori Trades' Auto trend lines are drawn from
 COST = 0.01  # dollars per share each way on the option: the spread
 
 
@@ -147,16 +149,17 @@ class Trade:
     entry_t: int
     entry: float
     stop: float
-    target: float
+    target: float | None  # None for C: it has no target, it rides the lines
     risk: float
     line: int
     text: str
     exit_i: int | None = None
     exit_t: int | None = None
     exit: float | None = None
-    why: str | None = None  # "stop" | "target" | "time" | None (still open)
+    why: str | None = None  # "stop" | "target" | "time" | "line" (C: closed through its floor) | None (still open)
     spy_pnl: float | None = None
     option: dict | None = None  # {symbol, strike, right, entry, exit, pnl}
+    trail: list | None = None  # C: [[t, the floor's price there], ...], the trailing stop as it moved
 
 
 def _swing_price(b: Bar, side: str, basis: str) -> float:
@@ -180,6 +183,10 @@ class DayResult:
     first_entry: time
     last_entry: time
     flat_at: time
+    klines: list[dict] = field(default_factory=list)  # C: the line keeper's lines, each version with when it was drawn
+    kmarks: list[dict] = field(default_factory=list)  # C: Break / Retest held / Retest failed, on the candle each happened
+    alines: list[dict] = field(default_factory=list)  # T (Tori Trades): the Auto trend lines, each with when it was drawn
+    amarks: list[dict] = field(default_factory=list)  # T: its Break / Retest marks
 
 
 def session_times(close: time | None, p: Params) -> tuple[time, time]:
@@ -342,8 +349,11 @@ def run_day(bars: list[Bar], p: Params = Params(), close: time | None = None) ->
                 lines.append(rec)
                 rec_index[rec.id] = i
                 cur[side] = (pick, rec)
-    trades = {v: simulate(bars, signals, kind, r, flat_at, v) for v, (kind, r) in VARIANTS.items()}
-    return DayResult(bars, kk, dd, lines, signals, trades, p.first_entry, last_entry, flat_at)
+    trades = {v: simulate(bars, signals, kind, r, flat_at, v) for v, (kind, r) in VARIANTS.items() if kind in ("A", "B")}
+    klines, kmarks, csignals, trades["C"] = run_c(bars, p, last_entry, flat_at)
+    alines, amarks, tsignals, trades["T"] = run_c(bars, p, last_entry, flat_at, "auto", "T")
+    signals = sorted(signals + csignals + tsignals, key=lambda s: (s.i, s.kind))
+    return DayResult(bars, kk, dd, lines, signals, trades, p.first_entry, last_entry, flat_at, klines, kmarks, alines, amarks)
 
 
 def exit_of(bars: list[Bar], start: int, side: str, stop: float, target: float, flat_at: time) -> tuple[int, float, str] | None:
@@ -389,6 +399,183 @@ def simulate(bars: list[Bar], signals: list[Signal], kind: str, reward: float, f
     return out
 
 
+# ---------- Strategy C: the Charts tab's break and retest ----------
+
+def run_c(bars: list[Bar], p: Params, last_entry: time, flat_at: time, source: str = "keeper", kind: str = "C"
+          ) -> tuple[list[dict], list[dict], list[Signal], list[Trade]]:
+    """The method the Charts tab supports, from the YouTube video "Give Me 33 Minutes and You'll Never Place a Dumb
+    Trade Again", on the Charts tab's own code:
+    - lines: the 1-minute line keeper's (linekeeper.current_lines, with its keep / redraw / used-first-point rules),
+      minute by minute, from the candles closed by then;
+    - entry: the chart's Break and Retest tracker (trendlines.track): a close through a line, then a later candle that
+      comes back to it (its wick within 0.1 ATR) and closes still on the broken side, "Retest held": buy a call after a
+      break up (a put after a break down) at that candle's close;
+    - exit: the position guard's rule (guard.py): a 1-minute close through the nearest line on the trade's side (a
+      rising keeper line under price for a call, a falling one over it for a put), or back through the line it broke,
+      whichever is nearer; it trails as new lines are drawn. No target: it rides the trend, closed at flat_at at the latest.
+    The keeper runs here on the regular session's candles (the live keeper also sees the pre-market's).
+    `source="auto"` (Tori Trades, kind "T"): the same entry and exit on the Charts tab's Auto trend lines instead
+    (trendlines.auto_lines: through 3 or more swing points, 3 candles each side, that no wick goes past, within 0.15
+    ATR; the 3 with the most touches each side), worked out again each time a new swing point is known, on the last
+    AUTO_WINDOW minutes. That's the video's own drawing rule: as many touches as possible, nothing poking through.
+    Returns the lines (each version), the Break/Retest marks, the signals and the trades."""
+    from .linekeeper import KEEP, MAX_AGE, _closed_through, _drawing, current_lines, line_id
+    from .trendlines import auto_lines, line_from_json, swings, track
+
+    n = len(bars)
+    ts = [int(b.t.timestamp()) for b in bars]
+    kept: list[dict] = []  # the keeper's lines now, oldest first: {"d": drawing, "side": down|up, "rec": records index}
+    recs: list[dict] = []
+    marks: list[dict] = []
+    signals: list[Signal] = []
+    trades: list[Trade] = []
+    used: dict[str, set[int]] = {"down": set(), "up": set()}
+    seen: set[tuple[str, int, str]] = set()
+    open_: dict | None = None
+    exited = -1  # the candle the last trade closed on: no new one on that same close
+    auto_seen = [-1]  # swing points known at the last Auto trend lines pass
+
+    def side_name(s: str) -> str:
+        return "resistance" if s == "down" else "support"
+
+    def start(k: dict, i: int) -> None:
+        d = k["d"]
+        recs.append({"id": len(recs) + 1, "key": d["id"], "side": side_name(k["side"]), "basis": "wick",
+                     "t1": d["t1"], "p1": d["p1"], "t2": d["t2"], "p2": d["p2"],
+                     "slope": round((d["p2"] - d["p1"]) / max(1, (d["t2"] - d["t1"]) / 60), 6),
+                     "touches": [[d["t1"], ts[i]], [d["t2"], ts[i]]], "born": ts[i], "end": None, "why": None,
+                     "text": d["name"], "label": d["name"].split(" (")[-1].rstrip(")")})
+        k["rec"] = len(recs) - 1
+
+    def finish(k: dict, i: int, why: str) -> None:
+        r = recs[k["rec"]]
+        if r["end"] is None:
+            r["end"], r["why"] = ts[i], why
+
+    for i in range(n):
+        b = bars[i]
+        now_bars = bars[:i + 1]
+        lines = {id(k): line_from_json(k["d"], ET) for k in kept}  # the lines as drawn after the last candle
+        # the open trade: out on a close through its floor (the guard's EXIT), or at flat_at
+        if open_:
+            t, broke = open_["trade"], open_["broke"]
+            long = t.side == "long"
+            prev = bars[i - 1]
+            floors = [broke]
+            for k in kept:
+                ln = lines[id(k)]
+                d_ = k["d"]  # a call's floor rises (a put's ceiling falls), as the guard's _holds_for
+                if k["side"] == ("up" if long else "down") and ((d_["p2"] >= d_["p1"]) if long else (d_["p2"] <= d_["p1"])):
+                    q = ln.price_at(prev.t)
+                    if q is not None and ((prev.c >= q) if long else (prev.c <= q)):
+                        floors.append(ln)
+            at = [q for q in (ln.price_at(b.t) for ln in floors) if q is not None]
+            level = round(max(at) if long else min(at), 2) if at else None  # the price shown is the one used
+            if level is not None:
+                t.trail.append([ts[i], level])
+            why = None
+            if level is not None and ((b.c < level) if long else (b.c > level)):
+                why = "line"
+            elif (b.t + timedelta(minutes=1)).time() >= flat_at:
+                why = "time"
+            if why:
+                t.exit_i, t.exit_t, t.exit, t.why = i, ts[i], round(b.c, 2), why
+                t.spy_pnl = round((b.c - t.entry) if long else (t.entry - b.c), 2)
+                open_, exited = None, i
+        # break and retest on each keeper line, as the chart's tracker sees it on the candles closed so far
+        for k in kept:
+            ln = lines[id(k)]
+            here = ln.price_at(b.t)
+            if here is None or not (b.l - 2 * (b.h - b.l) - 0.05 <= here <= b.h + 2 * (b.h - b.l) + 0.05):
+                continue
+            stages = track(ln, now_bars, 0.1)
+            if not stages or stages[-1].index != i:
+                continue
+            s = stages[-1]
+            key = (k["d"]["id"], s.index, s.stage)
+            if key in seen:
+                continue
+            seen.add(key)
+            name = {"broken": f"Break {'↑' if s.side == 'up' else '↓'}", "confirmed": "Retest held", "failed": "Retest failed"}[s.stage]
+            marks.append({"t": ts[i], "stage": s.stage, "side": s.side, "line": recs[k["rec"]]["id"], "name": name, "text": s.text})
+            if s.stage != "confirmed":
+                continue
+            long = s.side == "up"
+            sig = Signal(i, ts[i], kind, "long" if long else "short", b.c, round(s.line, 2), recs[k["rec"]]["id"],
+                         f"Break and retest on the {k['d']['name']}: {s.text}")
+            signals.append(sig)
+            if open_ is None and exited != i and p.first_entry <= (b.t + timedelta(minutes=1)).time() <= last_entry:
+                t = Trade(kind, kind, sig.side, i, ts[i], b.c, round(s.line, 2), None, round(abs(b.c - s.line), 2),
+                          sig.line, sig.text, trail=[[ts[i], round(s.line, 2)]])
+                trades.append(t)
+                open_ = {"trade": t, "broke": ln}
+        if source == "auto":  # the Charts tab's Auto trend lines, again each time a swing point becomes known
+            found = len(sum(swings(now_bars, 3), []))
+            if found != auto_seen[0]:
+                auto_seen[0] = found
+                lo = max(0, i + 1 - AUTO_WINDOW)
+                got = auto_lines(bars[lo:i + 1], "ext", 3, 3, 0.15, 3)
+                fresh = {}
+                for a in got:
+                    side = "down" if a.side == "resistance" else "up"
+                    d = {"id": f"auto-{side[0]}{ts[lo + a.i1]:x}-{ts[lo + a.i2]:x}", "kind": "trend", "t1": ts[lo + a.i1],
+                         "p1": round(a.p1, 2), "t2": ts[lo + a.i2], "p2": round(a.p2, 2), "clock": "ext", "extend": True,
+                         "name": f"auto {'resistance' if side == 'down' else 'support'} line from "
+                                 f"{bars[lo + a.i1].t:%H:%M} ({a.touches} touches)"}
+                    fresh[d["id"]] = (d, side)
+                for k in list(kept):
+                    if k["d"]["id"] not in fresh:
+                        finish(k, i, "replaced")
+                        kept.remove(k)
+                have = {k["d"]["id"] for k in kept}
+                for did, (d, side) in fresh.items():
+                    if did not in have:
+                        k = {"d": d, "side": side}
+                        start(k, i)
+                        kept.append(k)
+            continue
+        # the keeper, as it runs a minute later on these candles
+        for k in kept:
+            if int(k["d"]["t1"]) not in used[k["side"]] and _closed_through(k["d"], k["side"], now_bars, ET):
+                used[k["side"]].add(int(k["d"]["t1"]))
+        fits = current_lines(now_bars, used)
+        for side in ("down", "up"):
+            fit = fits.get(side)
+            if fit is None:
+                continue
+            fresh = _drawing(fit, "", ET)
+            ours = [k for k in kept if k["side"] == side]
+            active = ours[-1] if ours else None
+            coords = lambda d: [int(d["t1"]), round(float(d["p1"]), 2), int(d["t2"]), round(float(d["p2"]), 2)]  # noqa: E731
+            if active and active["d"]["t1"] == fresh["t1"] and not _closed_through(active["d"], side, now_bars, ET):
+                if coords(active["d"]) != coords(fresh):  # redrawn through the new swing point
+                    finish(active, i, "redrawn")
+                    active["d"].update({x: fresh[x] for x in ("p1", "t2", "p2", "name")})
+                    start(active, i)
+                continue
+            if active and coords(active["d"]) == coords(fresh):
+                continue
+            did = line_id(side, fresh["t1"], fresh["t2"])
+            if any(k["d"]["id"] == did for k in kept):
+                continue
+            for k in ours:  # one never broken has no break on the chart to keep: the new line replaces it
+                if k["d"]["t1"] == fresh["t1"] or not _closed_through(k["d"], side, now_bars, ET):
+                    finish(k, i, "replaced")
+                    kept.remove(k)
+            fresh["id"] = did
+            k = {"d": fresh, "side": side}
+            start(k, i)
+            kept.append(k)
+        for side in ("down", "up"):  # the newest few each side, none older than 6 hours
+            ours = [k for k in kept if k["side"] == side]
+            for k in ours[:-KEEP] + [x for x in ours[-KEEP:] if ts[i] + 60 - x["d"]["t2"] > MAX_AGE.total_seconds()]:
+                finish(k, i, "expired")
+                kept.remove(k)
+    for r in recs:
+        r["p1"], r["p2"] = float(r["p1"]), float(r["p2"])
+    return recs, marks, signals, trades
+
+
 # ---------- options ----------
 
 def option_symbol(day: date, right: str, strike: float) -> str:
@@ -413,7 +600,7 @@ def option_at_exit(series: list[list], trade: Trade, spy: Bar | None) -> float |
     in SPY's high-low range that minute is put on the option's range that minute (a call moves with SPY, a put against
     it); an exit at SPY's open (a gap) is the option's open; the end-of-day exit is the option's close."""
     row = next((r for r in series if r[0] == trade.exit_t), None)
-    if trade.why == "time" or spy is None or row is None:
+    if trade.why in ("time", "line") or spy is None or row is None:  # closes: priced at the close
         return option_price(series, trade.exit_t)
     _, oo, oh, ol, _, _ = row
     if trade.exit == round(spy.o, 2):
@@ -461,6 +648,7 @@ def day_json(day: date, res: DayResult, live: bool = False) -> dict:
         "lines": [asdict(x) for x in res.lines],
         "signals": [asdict(s) for s in res.signals],
         "trades": {v: [asdict(t) for t in ts] for v, ts in res.trades.items()},
+        "klines": res.klines, "kmarks": res.kmarks, "alines": res.alines, "amarks": res.amarks,
     }
 
 
@@ -483,7 +671,7 @@ def summarize(days: list[dict]) -> dict:
                   "avg_loss": round(sum(x for x in dollars if x <= 0) / (len(priced) - len(wins)), 2) if len(priced) > len(wins) else None,
                   "max_drawdown": round(dd, 2), "spy_points": round(sum(t["spy_pnl"] for t in rows), 2),
                   "spy_wins": sum(1 for t in rows if t["spy_pnl"] > 0),
-                  "stops": sum(1 for t in rows if t["why"] == "stop"), "targets": sum(1 for t in rows if t["why"] == "target"),
+                  "stops": sum(1 for t in rows if t["why"] in ("stop", "line")), "targets": sum(1 for t in rows if t["why"] == "target"),
                   "timeouts": sum(1 for t in rows if t["why"] == "time")}
     per_day = [{"date": d["date"], **{v: round(sum((t["option"] or {}).get("pnl") or 0 for t in d["trades"][v] if t["why"]), 2)
                                       for v in VARIANTS},
@@ -617,7 +805,13 @@ def live_step(folder: Path, bars: list[Bar], now: datetime, close: time | None, 
             open_ = next((t for t in mine if not t.get("why")), None)
             if open_:
                 start = next((i for i, b in enumerate(bars) if int(b.t.timestamp()) > open_["checked"]), len(bars))
-                done = exit_of(bars, start, open_["side"], open_["stop"], open_["target"], flat_at)
+                if kind in ("C", "T"):  # its exit is the lines' (the guard's rule), as worked out on today's candles so far
+                    sim = next((t for t in res.trades[kind] if t.entry_t == open_["entry_t"]), None)
+                    done = (sim.exit_i, sim.exit, sim.why) if sim and sim.exit_i is not None and sim.exit_i >= start else None
+                    if sim:
+                        open_["trail"] = sim.trail
+                else:
+                    done = exit_of(bars, start, open_["side"], open_["stop"], open_["target"], flat_at)
                 open_["checked"] = int(bars[last].t.timestamp())
                 if done:
                     j, px, why = done
@@ -630,20 +824,25 @@ def live_step(folder: Path, bars: list[Bar], now: datetime, close: time | None, 
                         open_["option"]["pnl"] = round(100 * (x_ - e), 2) if e is not None and x_ is not None else None
                     said.append(f"{NAMES[v]}: {why} at {px:.2f}")
                 continue
-            sig = next((s for s in res.signals if s.kind == kind and s.i == last), None)
+            if kind in ("C", "T"):  # these enter as the day's simulation does (inside the entry hours, one at a time)
+                sig = next((s for s in res.signals if s.kind == kind and s.i == last
+                            and any(t.entry_i == last for t in res.trades[kind])), None)
+            else:
+                sig = next((s for s in res.signals if s.kind == kind and s.i == last), None)
             if not sig or any(t["entry_t"] == sig.t for t in mine):
                 continue
             risk = abs(sig.entry - sig.stop)
-            target = round(sig.entry + reward * risk if sig.side == "long" else sig.entry - reward * risk, 2)
+            target = None if kind in ("C", "T") else round(sig.entry + reward * risk if sig.side == "long" else sig.entry - reward * risk, 2)
             right = "C" if sig.side == "long" else "P"
             sym = option_symbol(day, right, round(sig.entry))
             q = quote(sym)
-            t = asdict(Trade(v, kind, sig.side, sig.i, sig.t, sig.entry, sig.stop, round(target, 2), round(risk, 2), sig.line, sig.text))
+            t = asdict(Trade(v, kind, sig.side, sig.i, sig.t, sig.entry, sig.stop, target, round(risk, 2), sig.line, sig.text))
             t["option"] = {"symbol": sym, "strike": round(sig.entry), "right": right, "entry": round(q[1], 2) if q else None,
                            "exit": None, "pnl": None}
             t["checked"] = sig.t
             mine.append(t)
-            said.append(f"{NAMES[v]}: {sig.side} at {sig.entry:.2f}, stop {sig.stop:.2f}, target {target:.2f}, {sym}")
+            said.append(f"{NAMES[v]}: {sig.side} at {sig.entry:.2f}, stop {sig.stop:.2f}, "
+                        f"{'no target (rides the lines)' if target is None else f'target {target:.2f}'}, {sym}")
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state))
         os.replace(tmp, path)

@@ -68,6 +68,8 @@ def test_every_signal_follows_the_videos_rules(seed):
     res = tlsim.run_day(bars)
     lines = {x.id: x for x in res.lines}
     for s in res.signals:
+        if s.kind in ("C", "T"):
+            continue  # C's signals are on the line keeper's lines: test_strategy_c_is_the_charts_tabs_break_and_retest
         b, ln = bars[s.i], lines[s.line]
         here = ln.p1 + ln.slope * (s.t - ln.t1) / 60
         assert ln.born <= s.t and ln.t2 + 5 * 60 <= ln.born  # drawn before, from swing points known by then
@@ -192,3 +194,37 @@ def test_the_page_routes(tmp_path):
     day = client.get("/api/tlsim/day?date=2026-11-25").json()
     assert len(day["bars"]) == 391 and day["lines"] and set(day["trades"]) == set(tlsim.VARIANTS)
     assert client.get("/api/tlsim").json()["ready"] is True
+
+
+@pytest.mark.parametrize("kind", ["C", "T"])
+@pytest.mark.parametrize("seed", range(6))
+def test_strategy_c_is_the_charts_tabs_break_and_retest(seed, kind):
+    """C enters where the Charts tab's own tracker (trendlines.track) says "Retest held" on a line keeper line, on the
+    candles closed by then, and leaves on the first close through its trailing floor (the guard's rule) or at 15:55."""
+    from paperbot.trendlines import line_from_json, track
+
+    bars = session(seed + 20)
+    res = tlsim.run_day(bars)
+    lines, marks = (res.klines, res.kmarks) if kind == "C" else (res.alines, res.amarks)  # T: Tori Trades, auto lines
+    recs = {r["id"]: r for r in lines}
+    assert lines and any(m["stage"] == "confirmed" for m in marks)
+    for t in res.trades[kind]:
+        r = recs[t.line]
+        assert r["born"] < t.entry_t and (r["end"] is None or r["end"] >= t.entry_t)  # drawn before the entry candle
+        d = {"id": "x", "kind": "trend", "t1": r["t1"], "p1": r["p1"], "t2": r["t2"], "p2": r["p2"],
+             "clock": "24h" if kind == "C" else "ext", "extend": True}
+        stages = track(line_from_json(d, TZ), bars[:t.entry_i + 1], 0.1)
+        assert stages[-1].stage == "confirmed" and stages[-1].index == t.entry_i
+        assert (stages[-1].side == "up") == (t.side == "long") and t.target is None and t.entry == bars[t.entry_i].c
+        assert time(9, 45) <= (bars[t.entry_i].t + timedelta(minutes=1)).time() <= time(15, 30)
+        floor = {x[0]: x[1] for x in t.trail}
+        for j in range(t.entry_i + 1, t.exit_i):  # every candle before the exit held its floor
+            c = bars[j].c
+            assert (c >= floor[int(bars[j].t.timestamp())]) if t.side == "long" else (c <= floor[int(bars[j].t.timestamp())])
+        last = floor.get(t.exit_t)
+        if t.why == "line":
+            assert (bars[t.exit_i].c < last) if t.side == "long" else (bars[t.exit_i].c > last)
+        else:
+            assert t.why == "time" and (bars[t.exit_i].t + timedelta(minutes=1)).time() >= time(15, 55)
+    for a, b in zip(res.trades[kind], res.trades[kind][1:]):
+        assert b.entry_i > a.exit_i  # one at a time

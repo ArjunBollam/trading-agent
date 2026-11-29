@@ -33,6 +33,23 @@ class TlDrawing {
         const a = TL.idx.get(t.entry_t), z = t.exit_t != null && t.exit_t <= tk ? TL.idx.get(t.exit_t) : k;
         const x1 = X(a), x2 = X(Math.max(z, a + 1));
         if (x1 == null || x2 == null) continue;
+        if (t.target == null) { // C and Tori Trades: no target; the stop trails along the floor line, candle by candle
+          const pts = (t.trail || []).filter((q) => q[0] <= tk && TL.idx.has(q[0])).map((q) => [X(TL.idx.get(q[0])), Y(q[1])]);
+          const ye = Y(t.entry);
+          if (ye != null) {
+            ctx.strokeStyle = "rgba(200,200,200,0.6)"; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+            ctx.beginPath(); ctx.moveTo(x1, ye); ctx.lineTo(x2, ye); ctx.stroke(); ctx.setLineDash([]);
+          }
+          if (pts.length && pts.every((q) => q[0] != null && q[1] != null)) {
+            ctx.strokeStyle = "#f77c80"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+            for (const q of pts.slice(1)) { ctx.lineTo(q[0], pts[pts.indexOf(q) - 1][1]); ctx.lineTo(q[0], q[1]); }
+            ctx.stroke();
+            const last = pts.at(-1), lv = t.trail.filter((q) => q[0] <= tk).at(-1)[1];
+            ctx.fillStyle = "#f77c80"; ctx.textAlign = "left";
+            ctx.fillText(`stop ${num(lv)} (trails)`, last[0] + 4, last[1] + (t.side === "long" ? 12 : -4));
+          }
+          continue;
+        }
         const ye = Y(t.entry), yt = Y(t.target), ys = Y(t.stop);
         if (ye == null || yt == null || ys == null) continue;
         ctx.fillStyle = "rgba(38,166,154,0.18)"; ctx.fillRect(x1, Math.min(ye, yt), x2 - x1, Math.abs(yt - ye));
@@ -44,7 +61,7 @@ class TlDrawing {
         ctx.fillStyle = "#f77c80"; ctx.fillText(`stop ${num(t.stop)}`, x1 + 3, ys + (ys > ye ? -4 : 12));
       }
       // the trend lines: the ones drawn by now, from their first point to just past the newest candle
-      for (const ln of d.lines) {
+      for (const ln of tlLines()) {
         if (ln.born > tk) continue;
         const current = ln.end == null || ln.end > tk;
         const brokeRecently = ln.why === "broken" && ln.end <= tk && tk - ln.end <= 20 * 60;
@@ -66,7 +83,7 @@ class TlDrawing {
         }
         const n = ln.touches.filter((q) => q[1] <= tk).length;
         ctx.fillStyle = current ? TL_COLORS[ln.side] : "#787b86"; ctx.textAlign = "right";
-        ctx.fillText(current ? `${n} touches` : `broke ${tlHM(ln.end)}`, x2 - 4, y2 + (ln.side === "support" ? 14 : -6));
+        ctx.fillText(current ? (ln.label || `${n} touches`) : `broke ${tlHM(ln.end)}`, x2 - 4, y2 + (ln.side === "support" ? 14 : -6));
       }
     });
   }
@@ -74,6 +91,16 @@ class TlDrawing {
 
 function tlTrades() {
   return (TL.data?.trades?.[TL.variant] || []);
+}
+
+// each strategy's own lines: A and B draw theirs, C the Charts tab's line keeper, Tori Trades the Auto trend lines
+function tlLines() {
+  const d = TL.data;
+  return (TL.variant === "C" ? d?.klines : TL.variant === "T" ? d?.alines : d?.lines) || [];
+}
+function tlMarks() {
+  const d = TL.data;
+  return (TL.variant === "C" ? d?.kmarks : TL.variant === "T" ? d?.amarks : []) || [];
 }
 
 async function tlInit() {
@@ -195,21 +222,24 @@ function tlClear() {
 // what happened, candle by candle, for the caption and the log
 function tlEvents() {
   const d = TL.data, out = [];
-  for (const ln of d.lines) {
+  for (const ln of tlLines()) {
     const i = TL.idx.get(ln.born);
-    if (i != null) out.push({ i, cls: ln.side, text: `Drew a ${esc(ln.text)}.` });
+    if (i != null) out.push({ i, cls: ln.side, text: `${ln.why === "redrawn" || TL.variant === "C" || TL.variant === "T" ? "Drew the" : "Drew a"} ${esc(ln.text)}.` });
     if (ln.why === "broken" && TL.idx.has(ln.end)) {
       const j = TL.idx.get(ln.end), b = d.bars[j];
       out.push({ i: j, cls: "muted", text: `The ${ln.side === "support" ? "rising" : "falling"} line broke: the ${tlHM(b[0])} candle closed at ${num(b[4])}, ${ln.side === "support" ? "below" : "above"} it.` });
     }
   }
+  for (const m of tlMarks()) { // C and Tori Trades: the chart's Break / Retest marks as they happen
+    if (TL.idx.has(m.t) && m.stage !== "confirmed") out.push({ i: TL.idx.get(m.t), cls: "muted", text: `${esc(m.name)}: ${esc(m.text)}` });
+  }
   for (const t of tlTrades()) {
     const i = TL.idx.get(t.entry_t), o = t.option;
     const what = t.side === "long" ? "BUY 1 call" : "BUY 1 put";
     out.push({ i, cls: t.side === "long" ? "up" : "down", trade: t,
-      text: `${esc(t.text)} → <b>${what}${o ? ` ${o.strike} (${esc(o.symbol)})` : ""}</b>${o?.entry != null ? ` at $${num(o.entry)}` : " (no option price)"}; stop ${num(t.stop)}, target ${num(t.target)} (risk ${num(t.risk)} on SPY).` });
+      text: `${esc(t.text)} → <b>${what}${o ? ` ${o.strike} (${esc(o.symbol)})` : ""}</b>${o?.entry != null ? ` at $${num(o.entry)}` : " (no option price)"}; ${t.target == null ? `stop at the line, ${num(t.stop)}, trailing with the lines; no target (it rides the trend)` : `stop ${num(t.stop)}, target ${num(t.target)} (risk ${num(t.risk)} on SPY)`}.` });
     if (t.exit_t != null && TL.idx.has(t.exit_t)) {
-      const why = { stop: "Stop hit", target: "Target reached", time: "Closed at the end of the day" }[t.why];
+      const why = { stop: "Stop hit", target: "Target reached", time: "Closed at the end of the day", line: "Closed through its floor line (the guard's EXIT)" }[t.why];
       out.push({ i: TL.idx.get(t.exit_t), cls: t.option?.pnl > 0 ? "up" : "down", trade: t,
         text: `${why} at ${num(t.exit)} on SPY (${t.spy_pnl >= 0 ? "+" : ""}${num(t.spy_pnl)}): option sold at ${o?.exit != null ? "$" + num(o.exit) : "–"}, <b>${o?.pnl != null ? money(o.pnl) : "no option price"}</b>.` });
     }
@@ -250,6 +280,12 @@ function tlRender(rescale = false) {
         shape: "circle", text: `${t.why === "target" ? "Target" : t.why === "stop" ? "Stop" : "Close"} ${pnl != null ? money(pnl) : ""}` });
     }
   }
+  for (const m of tlMarks()) { // the Charts tab's Break / Retest marks, for C and Tori Trades
+    if (m.t > tk) continue;
+    const up = m.side === "up";
+    marks.push({ time: m.t, position: up ? "belowBar" : "aboveBar", shape: "square",
+      color: m.stage === "broken" ? "#ff9800" : m.stage === "confirmed" ? (up ? "#089981" : "#f23645") : "#787b86", text: m.name });
+  }
   marks.sort((a, b) => a.time - b.time);
   TL.candles.setMarkers(marks);
   if (TL.follow || rescale) TL.chart.timeScale().setVisibleLogicalRange({ from: Math.max(-2, k - 110), to: Math.max(k + 10, 60) });
@@ -272,7 +308,9 @@ function tlOpenText(tk) {
   if (!t) return "";
   const b = TL.data.bars[TL.k];
   const move = t.side === "long" ? b[4] - t.entry : t.entry - b[4];
-  return `In a ${t.side === "long" ? "call" : "put"} since ${tlHM(t.entry_t)}: SPY ${num(b[4])}, ${move >= 0 ? "+" : ""}${num(move)} from the entry; stop ${num(t.stop)}, target ${num(t.target)}.`;
+  const trail = t.target == null ? (t.trail || []).filter((q) => q[0] <= tk).at(-1)?.[1] : null;
+  return `In a ${t.side === "long" ? "call" : "put"} since ${tlHM(t.entry_t)}: SPY ${num(b[4])}, ${move >= 0 ? "+" : ""}${num(move)} from the entry; ` +
+    (t.target == null ? `stop ${num(trail ?? t.stop)}, trailing with the lines, no target.` : `stop ${num(t.stop)}, target ${num(t.target)}.`);
 }
 
 function tlGo(k) {

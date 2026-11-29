@@ -40,7 +40,27 @@ Paper only. Code: `paperbot/tlsim.py` (engine, data, backtest, live), `paperbot/
 - Chosen here (not in the video): entries on candles closing 9:45-15:30, flat by 15:55 (half days: 30/5 min before the
   close); one trade at a time per strategy; risk ≥ $0.05; stop and target in one candle = stop; a gap past the stop or
   target fills at the open; targets rounded to the cent and that exact price is used.
-- Variants: `A1` bounce 1:1, `A2` bounce 2:1, `B2` breakout 2:1.
+- Variants: `A1` bounce 1:1, `A2` bounce 2:1, `B2` breakout 2:1, `C` break and retest on keeper lines, `T` Tori
+  Trades (break and retest on auto lines).
+
+## C and Tori Trades (added 2026-11-28, `run_c` in tlsim.py)
+
+Asked for so the Charts tab's own method could be measured in dollars. Both use the Charts tab's code, not copies:
+- **C**: lines from the line keeper (`linekeeper.current_lines` with its keep / redraw / used-first-point lifecycle,
+  replayed minute by minute on the regular session's candles); `day_json` key `klines`, marks `kmarks`.
+- **T, "Tori Trades"** (the owner's name for it; the YouTube video is by Tori Trades): lines from the Auto trend lines
+  overlay (`trendlines.auto_lines`: 3+ swing points, 3 candles each side, no wick past, 0.15 ATR, top 3 per side),
+  recomputed when a new swing point is known, on the last 150 minutes; keys `alines`, `amarks`.
+- **Entry** (both): `trendlines.track` on each line over the candles closed so far; a "Retest held" on the newest candle
+  buys a call (break up) or put (break down) at its close, inside entry hours, one trade at a time, not on the candle
+  the last trade closed on.
+- **Exit** (both): the guard's rule. Floor for a call = the broken line plus rising lines under the previous close (a
+  put mirrored); the nearest (rounded to the cent, as shown) is the stop; a close through it exits at that close
+  (`why: "line"`); it trails (`trade.trail` = [[t, level]]). No target (`target: null`). 15:55 at the latest.
+- Why they lose: the tracker allows a retest the very next candle, the floor is a few cents away (median 9¢), so most
+  exits are small losses that spreads and decay make bigger; wins are larger (avg +$48 / +$68) but rarer (27% / 19%).
+- Page: the C and Tori Trades entries in the strategy dropdown draw their own lines and Break/Retest marks, and the
+  trailing stop as a red step line ("stop X (trails)").
 
 ## Option pricing
 
@@ -63,9 +83,12 @@ and caches raw data in `logs/tlsim/cache/<date>.json` (SPY SIP minutes + option 
 | A bounce 1:1 | 150 | 49% | +$190 | +7.58 |
 | A bounce 2:1 | 143 | 37% | +$800 | +18.09 |
 | B breakout 2:1 | 147 | 35% | −$394 | −3.53 |
+| C break and retest (Charts tab lines) | 401 | 27% | −$618 | +2.58 |
+| T Tori Trades (auto lines) | 245 | 19% | −$959 | −3.21 |
 
 An independent script walked all 440 trades through the raw candles and option bars (entry candle, Stochastic cross,
-line side, stop/target, exit candle, option prices and P&L): no differences; no stop shows a profit, no target a loss.
+line side, stop/target, exit candle, option prices and P&L), and the 646 C/T trades (entry close, the exit walked
+against the recorded trailing floor, option prices): no differences; no stop shows a profit, no target a loss.
 40 days is a small sample.
 
 ## The page (Trend line sim tab, `tlsim.js`)

@@ -45,7 +45,8 @@ the early work; `git log` has every commit message.
 | 11-28 | `1ecd877` | Guard, line keeper, AI read, 24h chart and alerts judge the whole market's candles by day (Robinhood's only overnight): SPY 13:53 Nov 27 closed 727.92 on Robinhood, 728.18 on the tape. 513 tests |
 | 11-28 | `cf406d0` | The newest 16 minutes come from Robinhood's live candles, not IEX (Robinhood within 1¢ of the tape on 79% of SPY minutes vs 33% for IEX; IEX nearly empty before/after hours). 514 tests |
 | 11-28 | `1bad785` | **Trend line sim**: the reel's strategy, 40-day backtest with real 0DTE prices, video-style replay page, live paper simulation. 535 tests |
-| 11-28 | (this commit) | This knowledge base (`docs/kb/`) and `CLAUDE.md` |
+| 11-28 | `dc38073` | This knowledge base (`docs/kb/`) and `CLAUDE.md` |
+| 11-28 | (next) | Trend line sim strategies **C** (the Charts tab's break and retest on line keeper lines, guard exit) and **Tori Trades** (the same on Auto trend lines), after the owner asked how the sim compares with the Charts tab. C −$618, Tori Trades −$959 over 40 days. 547 tests |
 
 ## Questions answered along the way (no code change)
 

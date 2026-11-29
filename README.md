@@ -67,7 +67,7 @@ the order-flow panel underneath: every candle's delta (bars) and the session's c
 - **Any LLM, with automatic fallback.** Claude, Grok, Groq, Gemini or OpenRouter. When one model
   hits its rate limit or daily token budget, the next one answers.
 - **Built to be trusted.** Kill switches, a daily loss limit, runaway-order protection, a journal
-  of every decision, order and fill, and 535 tests that run against a fake broker and scripted AI
+  of every decision, order and fill, and 547 tests that run against a fake broker and scripted AI
   replies.
 
 **Tech:** Python 3.13 · LangGraph · Anthropic and OpenAI-compatible APIs · Alpaca API ·
@@ -753,6 +753,14 @@ tested on SPY's 1-minute candles with 0DTE options, and replayed like a video on
 - **B, the breakout:** a falling line; a higher low after the lowest low under it; a green candle closes above the line,
   past its zone: buy a call. Mirrored with a lower high and a rising line: buy a put. The stop is where it broke the
   line; the target is 2 times the risk.
+- **C, break and retest (the Charts tab's method)**, from Tori Trades' YouTube video "Give Me 33 Minutes and You'll
+  Never Place a Dumb Trade Again", on the Charts tab's own code: the 1-minute line keeper's lines, its Break and Retest
+  tracker (a close through a line, then a later candle back to it that closes still on the broken side: "Retest held"),
+  and the position guard's exit (a 1-minute close through the nearest line on the trade's side, or back through the
+  broken line; it trails as lines are drawn). No target: it rides the trend until then, or 15:55.
+- **Tori Trades:** the same entry and exit as C, on the Charts tab's Auto trend lines (through 3 or more swing points
+  that no wick goes past, the video's own drawing rule), drawn again each time a swing point becomes known, from the
+  last 150 minutes.
 - **Not in the video, chosen here:**
   - Entries on candles closing 9:45 to 15:30, and everything closed by 15:55 (30 and 5 minutes before a half day's
     close). One trade at a time.
@@ -768,9 +776,13 @@ tested on SPY's 1-minute candles with 0DTE options, and replayed like a video on
   | A, bounce, 1:1 | 150 | 49% | +$190 | +7.58 |
   | A, bounce, 2:1 | 143 | 37% | +$800 | +18.09 |
   | B, breakout, 2:1 | 147 | 35% | −$394 | −3.53 |
+  | C, break and retest (Charts tab lines) | 401 | 27% | −$618 | +2.58 |
+  | Tori Trades (auto lines) | 245 | 19% | −$959 | −3.21 |
 
-  Forty days is a small sample. A win rate under 50% can still make money when wins are bigger than losses (2:1). An
-  independent check walked every one of the 440 trades through the raw candles and option prices, and none differed.
+  Forty days is a small sample. A win rate under 50% can still make money when wins are bigger than losses (2:1). C and
+  Tori Trades win big when a trend runs (best +$521) but most trades are small losses: the retest often comes a minute
+  after the break, the stop sits a few cents away (median 9 cents), and the option's spread and decay take the rest. An
+  independent check walked every one of the 1,086 trades through the raw candles and option prices, and none differed.
 - **The player:** pick a strategy and a day, then Play, Pause, step a candle back or forward (← →, Shift for 10), jump to
   the previous or next trade, drag the slider, or change the speed (1× to 30× candles a second). Lines draw themselves
   as they were known at each candle, with their touches. You see BUY call and BUY put arrows, the stop and target boxes,

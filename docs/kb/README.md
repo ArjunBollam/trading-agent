@@ -4,7 +4,7 @@ What this project is, how every part works and why it was built that way, from t
 the latest. Written so a question about the project can be answered from here without reading the code. The code
 is the final word: when a file here and the code disagree, the code is right and this file needs fixing.
 
-Last brought up to date: 2026-11-28, at commit `1bad785` (Trend line sim). 535 tests.
+Last brought up to date: 2026-11-28, after the Trend line sim's strategies C and Tori Trades. 547 tests.
 
 ## Files
 

@@ -337,6 +337,8 @@
           <option value="A1">A: bounce, 1:1 target</option>
           <option value="A2" selected>A: bounce, 2:1 target</option>
           <option value="B2">B: breakout, 2:1 target</option>
+          <option value="C">C: break and retest (Charts tab lines)</option>
+          <option value="T">Tori Trades: break and retest, auto lines</option>
         </select>
         <select id="tl-day" title="A past day of the backtest, or today live"></select>
         <span class="seg tl-player" role="group" aria-label="Player">
@@ -381,6 +383,15 @@
               <p><b>B, the breakout.</b> A falling line; a higher low after the lowest low under it; a green candle closes
                 above the line past its zone: buy a call (mirrored: a lower high, a red candle closing below a rising line:
                 buy a put). Stop where it broke the line; target 2 times the risk.</p>
+              <p><b>C, break and retest (the Charts tab's method,</b> from Tori Trades' YouTube video "Give Me 33 Minutes and
+                You'll Never Place a Dumb Trade Again"). Lines: the Charts tab's 1-minute line keeper (magenta falling, cyan
+                rising). A candle closes through a line ("Break"), a later candle comes back to it and closes still on the
+                broken side ("Retest held"): buy a call after a break up, a put after a break down. No target: the stop
+                trails along the nearest line on the trade's side, or the broken line, and a 1-minute close through it is
+                the exit, as the position guard's EXIT.</p>
+              <p><b>Tori Trades.</b> The same entry and exit as C, on the Charts tab's Auto trend lines instead: lines through
+                3 or more swing points that no wick goes past (the video's own drawing rule: as many touches as possible,
+                nothing poking through), drawn again each time a swing point becomes known, from the last 150 minutes.</p>
               <p><b>Chosen here, not in the video.</b> Entries on candles closing 9:45 to 15:30, everything closed by 15:55
                 (30 and 5 minutes before a half day's close). One trade at a time. A stop and a target in one candle count
                 as the stop. One 0DTE contract at the strike nearest the entry, bought at its close on the entry candle.
