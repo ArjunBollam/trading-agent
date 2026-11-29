@@ -26,10 +26,18 @@ class TlDrawing {
     // a line's price at candle L, on the regular-hours clock the engine used (d.x: minutes; nights don't count)
     const step = { "1m": 1, "5m": 5, "1h": 60, "4h": 240 }[d.tf || "1m"];
     const xAt = (L) => (L <= k ? d.x[Math.max(0, Math.round(L))] : d.x[k] + (L - k) * step);
-    const lineAt = (ln, L) => (d.x && ln.i1 != null ? ln.p1 + ln.slope * (xAt(L) - d.x[ln.i1])
+    const lineAt = (ln, L) => (d.x && ln.i1 != null ? ln.p1 + ln.slope * (xAt(L) - (ln.x1 ?? d.x[ln.i1]))
       : ln.p1 + ln.slope * ((L <= k ? d.bars[Math.max(0, Math.round(L))][0] : tk + (L - k) * 60) - ln.t1) / 60);
-    target.useMediaCoordinateSpace(({ context: ctx }) => {
+    target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
+      if (TL.dayStart > 0 && TL.dayStart <= k) { // where the chosen day starts, after the warm-up days
+        const xa = X(TL.dayStart - 0.5);
+        if (xa != null) {
+          ctx.strokeStyle = "rgba(96,165,250,0.55)"; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+          ctx.beginPath(); ctx.moveTo(xa, 0); ctx.lineTo(xa, mediaSize.height); ctx.stroke(); ctx.setLineDash([]);
+          ctx.fillStyle = "rgba(96,165,250,0.9)"; ctx.textAlign = "left"; ctx.fillText(`${d.date} open`, xa + 4, 14);
+        }
+      }
       // trade boxes: the target above (green) and the stop below (red) for a call, mirrored for a put
       for (const t of tlTrades()) {
         if (t.entry_t > tk) continue;
@@ -74,7 +82,7 @@ class TlDrawing {
         const current = ln.end == null || ln.end > tk;
         const brokeRecently = ln.why === "broken" && ln.end <= tk && tk - ln.end <= 20 * 60;
         if (!current && !brokeRecently) continue;
-        const a = TL.idx.get(ln.t1);
+        const a = TL.idx.get(ln.t1) ?? (ln.i1 != null ? Math.max(0, ln.i1) : undefined); // started earlier: from the left edge
         const z = current ? k + 6 : TL.idx.get(ln.end);
         const x1 = X(a), x2 = X(z), y1 = Y(lineAt(ln, a)), y2 = Y(lineAt(ln, z));
         if ([x1, x2, y1, y2].some((v) => v == null)) continue;
@@ -140,7 +148,9 @@ async function tlInit() {
   TL.candles.attachPrimitive(TL.prim);
   tlWire();
   try { TL.summary = await api("/api/tlsim"); } catch (e) { TL.summary = { ready: false, error: e.message }; }
+  const savedDay = tlRestoreUi(); // the strategy, candle size, mode and day you had, after a reload
   tlFillDays();
+  if (savedDay && [...$("#tl-day").options].some((o) => o.value === savedDay)) $("#tl-day").value = savedDay;
   tlSummary();
   await tlLoadDay($("#tl-day").value);
 }
@@ -159,7 +169,8 @@ function tlFillDays() {
   for (const d of days) {
     const v = TL.variant, n = d[`${v}_n`], pnl = d[v];
     const day = new Date(`${d.date}T12:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
-    opts.push(`<option value="${d.date}">${day} · ${n} trade${n === 1 ? "" : "s"} ${n ? money(pnl) : ""}</option>`);
+    // in Manual mode only the date: the strategy's result for the day would give the answer away
+    opts.push(`<option value="${d.date}">${day}${TL.mode === "manual" ? "" : ` · ${n} trade${n === 1 ? "" : "s"} ${n ? money(pnl) : ""}`}</option>`);
   }
   sel.innerHTML = opts.join("");
   sel.value = was && [...sel.options].some((o) => o.value === was) ? was : (days[0]?.date || "live");
@@ -186,6 +197,7 @@ async function tlLoadDay(day) {
   tlPause();
   clearInterval(TL.liveTimer); TL.liveTimer = null;
   TL.day = day;
+  tlSaveUi();
   $("#tl-note").textContent = "Loading…";
   let d;
   const seq = (TL.seq = (TL.seq || 0) + 1); // only the newest request may draw: a slow older answer is dropped
@@ -215,22 +227,36 @@ async function tlRefreshLive() {
   tlSetData(d, false, atEnd);
 }
 
+// only the chosen day on screen: on 5m, 1h and 4h the server sends the days before it too, because the lines and the
+// Stochastic are worked out from them; they're cut off here (a line that started on an earlier day is drawn from the
+// left edge, at its price there), so the day plays from its own first candle and you can trade from it
+function tlDayOnly(d) {
+  const off = d.bars.findIndex((b) => tlDateOf(b[0]) === d.date);
+  if (off <= 0) return { ...d, hidden: 0 };
+  const cut = (ln) => ({ ...ln, x1: ln.i1 != null && d.x ? d.x[ln.i1] : null, i1: ln.i1 != null ? ln.i1 - off : null });
+  const hidden = new Set(d.bars.slice(0, off).map((b) => tlDateOf(b[0]))).size;
+  return { ...d, bars: d.bars.slice(off), stoch: d.stoch.slice(off), x: d.x ? d.x.slice(off) : d.x,
+    lines: (d.lines || []).map(cut), klines: (d.klines || []).map(cut), alines: (d.alines || []).map(cut), hidden };
+}
+
 function tlSetData(d, fresh, toEnd = false) {
   const keepT = TL.data?.bars[TL.k]?.[0];
+  d = tlDayOnly(d);
   TL.data = d;
   TL.idx = new Map(d.bars.map((b, i) => [b[0], i]));
   tlLoadMine();
   TL.events = tlEvents();
   const n = d.bars.length;
   $("#tl-scrub").max = Math.max(0, n - 1);
-  // a past day plays from its own first candle; the earlier ones (5m and 1h warm up on days before) are already shown
-  const first = d.bars.findIndex((b) => new Date(b[0] * 1000).toLocaleDateString("en-CA", { timeZone: ET }) === d.date);
-  if (fresh) TL.k = d.live ? n - 1 : Math.max(0, first);
+  TL.dayStart = 0; // the day's own first candle is the first one on screen
+  if (fresh) TL.k = d.live ? n - 1 : 0;
   else if (toEnd) TL.k = n - 1;
   else TL.k = Math.min(n - 1, TL.idx.get(keepT) ?? TL.k);
+  const behind = d.hidden ? ` The lines and the Stochastic also use the ${d.hidden} trading day${d.hidden === 1 ? "" : "s"} before it (not shown), so they're there at the open.` : "";
+  const fewCandles = TL.tf === "4h" ? " 4-hour candles: just 2 a day (9:30-13:30 and 13:30-16:00), so a day is short; 5m or 1m give you more to trade." : "";
   $("#tl-note").textContent = d.live
     ? `Live: today's candles to ${tlHM(d.bars[n - 1][0])} ET. Trades are taken as each candle closes and priced on the option's quote then (bought at the ask, sold at the bid). Paper only, no orders.`
-    : `${d.date}: ${n} candles. Press Play, or step with ← and →.`;
+    : `${d.date}: ${n} candles, from the open.${behind}${fewCandles} Press Play, or step with ← and →.`;
   tlDayTrades();
   tlRender(fresh); // a live refresh keeps your zoom; a new day starts at the default
 }
@@ -291,6 +317,7 @@ function tlRender(rescale = false) {
   if (!d || !d.bars.length) return;
   const k = TL.k, tk = d.bars[k][0];
   const shown = d.bars.slice(0, k + 1);
+  const tsc = TL.chart.timeScale(), cur = tsc.getVisibleLogicalRange(); // your view, before new data moves it
   TL.candles.setData(shown.map((b) => ({ time: b[0], open: b[1], high: b[2], low: b[3], close: b[4] })));
   const st = d.stoch.slice(0, k + 1);
   TL.kLine.setData(shown.map((b, i) => (st[i]?.[0] != null ? { time: b[0], value: st[i][0] } : { time: b[0] })));
@@ -315,14 +342,14 @@ function tlRender(rescale = false) {
   }
   marks.sort((a, b) => a.time - b.time);
   TL.candles.setMarkers(marks);
-  // keep your zoom: a new day starts at 120 candles wide; after that Follow only slides the view sideways, at the width
-  // you zoomed to, when the newest candle reaches its right edge (or jumps out of it)
-  const tsc = TL.chart.timeScale(), cur = tsc.getVisibleLogicalRange();
+  // keep your zoom: a new day starts at the default width; after that, with Follow the newest candle stays near the
+  // right edge at the width you zoomed to (stepping back too); without it the view stays exactly where you left it.
+  // (The chart moves its own view when the candles change, so the view from before the new data is put back.)
   if (rescale || !cur) tsc.setVisibleLogicalRange({ from: Math.max(-2, k - 110), to: Math.max(k + 10, 60) });
-  else if (TL.follow && (k > cur.to - 3 || k < cur.from)) {
+  else if (TL.follow) {
     const w = cur.to - cur.from;
     tsc.setVisibleLogicalRange({ from: k + 5 - w, to: k + 5 });
-  }
+  } else tsc.setVisibleLogicalRange({ from: cur.from, to: cur.to });
   TL.prim.update();
   const b = d.bars[k];
   $("#tl-clock").innerHTML = `<b>${tlHM(b[0])}</b> ET · candle ${k + 1} of ${d.bars.length} · O ${num(b[1])} H ${num(b[2])} L ${num(b[3])} C ${num(b[4])}` +
@@ -383,9 +410,9 @@ async function tlBuy(side) {
   if (tlOpenMine()) { toast("Close your open trade first (X)", true); return; }
   const b = d.bars[TL.k];
   if (tlDateOf(b[0]) !== d.date) { toast(`Trades are on ${d.date} itself: play on to its first candle`, true); return; }
-  const step = { "1m": 1, "5m": 5, "1h": 60, "4h": 240 }[TL.tf], end = tlHM(b[0] + step * 60);
-  const first = d.rules?.first_entry || "09:45", last = d.rules?.last_entry || "15:30";
-  if (end < first || end > last) { toast(`Entries are on candles closing ${first} to ${last} ET, as for the strategies (this one closes at ${end})`, true); return; }
+  // your own trades: any candle of the day, from the first one, until the 3:55 PM close-out
+  const flat = d.rules?.flat_at || "15:55";
+  if (tlHM(b[0]) >= flat) { toast(`Trades close at ${flat} ET; this candle starts at ${tlHM(b[0])}`, true); return; }
   const call = side === "long";
   const stop = $("#tl-stop").value === "" ? null : Number($("#tl-stop").value);
   const target = $("#tl-target").value === "" ? null : Number($("#tl-target").value);
@@ -447,7 +474,9 @@ function tlPosText() {
 
 function tlSetMode(mode) {
   TL.mode = mode;
+  tlSaveUi();
   $("#tl-manual").hidden = mode !== "manual";
+  tlFillDays();
   if (TL.data) { tlLoadMine(); TL.events = tlEvents(); tlDayTrades(); tlRender(); }
 }
 
@@ -481,8 +510,28 @@ function tlJumpTrade(dir) {
   if (next != null) tlGo(next);
 }
 
+function tlSaveUi() {
+  try {
+    localStorage.setItem("tl-ui", JSON.stringify({ variant: TL.variant, tf: TL.tf, mode: TL.mode, day: TL.day, speed: TL.speed, follow: TL.follow }));
+  } catch { /* private window */ }
+}
+
+// put the page back as you left it; returns the day you were on
+function tlRestoreUi() {
+  let u = {};
+  try { u = JSON.parse(localStorage.getItem("tl-ui") || "{}"); } catch { /* none */ }
+  const has = (id, v) => v != null && [...$(id).options].some((o) => o.value === String(v));
+  if (has("#tl-variant", u.variant)) { TL.variant = u.variant; $("#tl-variant").value = u.variant; }
+  if (has("#tl-tf", u.tf)) { TL.tf = u.tf; $("#tl-tf").value = u.tf; }
+  if (has("#tl-speed", u.speed)) { TL.speed = Number(u.speed); $("#tl-speed").value = String(u.speed); }
+  if (typeof u.follow === "boolean") { TL.follow = u.follow; $("#tl-follow").checked = u.follow; }
+  if (u.mode === "manual") { TL.mode = "manual"; $("#tl-mode").value = "manual"; $("#tl-manual").hidden = false; }
+  return u.day;
+}
+
 function tlSetVariant(v) {
   TL.variant = v;
+  tlSaveUi();
   tlFillDays(); tlSummary();
   if (TL.data) { TL.events = tlEvents(); tlDayTrades(); tlRender(); }
 }
@@ -498,6 +547,11 @@ function tlWire() {
     if (TL.mine.length && confirm(`Remove your ${TL.mine.length} trade(s) on ${TL.data?.date}, ${TL.tf} candles?`)) { TL.mine = []; tlSaveMine(); }
   });
   $(".tl-manual").addEventListener("mousedown", (e) => { if (e.target.tagName === "BUTTON") e.preventDefault(); });
+  // after typing a stop or target, a click on the chart (or Enter) gives the keys back to the player: C, P, X, Space...
+  $("#tl-chart").addEventListener("mousedown", () => { if (document.activeElement?.closest?.("#tab-tlsim")) document.activeElement.blur(); });
+  for (const id of ["#tl-stop", "#tl-target"]) {
+    $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.blur(); });
+  }
   $("#tl-day").addEventListener("change", (e) => tlLoadDay(e.target.value));
   $("#tl-play").addEventListener("click", () => (TL.playing ? tlPause() : tlPlay()));
   $("#tl-back").addEventListener("click", () => { tlPause(); tlGo(TL.k - 1); });
@@ -506,8 +560,8 @@ function tlWire() {
   $("#tl-end").addEventListener("click", () => { tlPause(); tlGo(Infinity); });
   $("#tl-prev").addEventListener("click", () => { tlPause(); tlJumpTrade(-1); });
   $("#tl-next").addEventListener("click", () => { tlPause(); tlJumpTrade(1); });
-  $("#tl-speed").addEventListener("change", (e) => { TL.speed = Number(e.target.value); if (TL.playing) tlPlay(); });
-  $("#tl-follow").addEventListener("change", (e) => { TL.follow = e.target.checked; tlRender(); });
+  $("#tl-speed").addEventListener("change", (e) => { TL.speed = Number(e.target.value); tlSaveUi(); if (TL.playing) tlPlay(); });
+  $("#tl-follow").addEventListener("change", (e) => { TL.follow = e.target.checked; tlSaveUi(); tlRender(); });
   $("#tl-scrub").addEventListener("input", (e) => { tlPause(); tlGo(Number(e.target.value)); });
   // the buttons don't keep the keyboard's focus, so Space after a click plays or pauses once, not twice
   $(".tl-player").addEventListener("mousedown", (e) => e.preventDefault());

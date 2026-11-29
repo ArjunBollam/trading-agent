@@ -806,9 +806,10 @@ tested on SPY's 1-minute candles with 0DTE options, and replayed like a video on
   but its trades are hidden and you place your own: **Buy call** (C), **Buy put** (P), **Close** (X), with an optional
   stop and target in SPY prices that sell it when reached. Each is 1 contract, 0DTE at the strike nearest SPY, priced
   on that candle's real option prices like the strategies' trades (today live: bought at the ask, sold at the bid),
-  entries on candles closing 9:45 to 15:30, closed by 15:55. Your trades, their dollars and your win rate are kept in
+  from the day's first candle, closed by 15:55. Your trades, their dollars and your win rate are kept in
   the browser per day and candle size. Switch back to Auto at any time.
-- **The player:** pick a strategy, a candle size (1m, 5m, 1h, 4h) and a day, then Play, Pause, step a candle back or forward (← →, Shift for 10), jump to
+- **The player:** pick a strategy, a candle size (1m, 5m, 1h, 4h) and a day (only that day's candles are shown, from
+  its 9:30 open; the days before it are used behind the scenes for the lines and the Stochastic), then Play, Pause, step a candle back or forward (← →, Shift for 10), jump to
   the previous or next trade, drag the slider, or change the speed (1× to 30× candles a second). Lines draw themselves
   as they were known at each candle, with their touches. You see BUY call and BUY put arrows, the stop and target boxes,
   and the exits with the option's dollars. The caption says why each thing happened, and the side panel has the

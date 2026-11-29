@@ -70,8 +70,9 @@ them, trades only on the last day, entries on candles **closing** 9:45-15:30. Po
 regular-hours clock (`rth_minutes`, `day_json["x"]`, line `i1` + per-minute `slope`) so lines across nights keep their
 slope; C and Tori Trades use clock `rth` and the keeper's `step`. Options are priced on the option's candles of the same
 size (`chains_to_step`). Files: `days/<date>.json` (1m), `days/<date>-5m.json`, `-1h.json`; `summary.json["tfs"][tf]`
-(top level = 1m); live: `live-<date>[-tf].json`; API `?tf=`. The page has a 1m/5m/1h selector; a past day plays from its
-own first candle with the warm-up days visible to the left.
+(top level = 1m); live: `live-<date>[-tf].json`; API `?tf=`. The page has a 1m/5m/1h/4h selector. The page shows and plays
+**only the chosen day** (`tlDayOnly` in tlsim.js cuts the warm-up candles off; lines that started earlier keep their
+regular-hours anchor `x1` and are drawn from the left edge), so a day starts at its 9:30 candle and you can trade from it.
 
 | 40 days | 5m trades, win, options | 1h |
 |---|---|---|
@@ -91,8 +92,8 @@ one (`TL.seq`).
 The mode select (`#tl-mode`: "Auto: the strategy trades" / "Manual: you trade"). In Manual, `tlTrades()` returns your
 trades (`TL.mine`, localStorage `tl-mine-<date>-<tf>`), so the strategy's trades are hidden while its lines and
 Break/Retest marks still draw. Buttons and keys: Buy call (C), Buy put (P), Close (X), optional Stop/Target (SPY
-prices, validated on the right side). Entries only on the day itself, on candles closing 9:45-15:30 (half days: the
-day's rules); `tlWatchMine` closes at the stop or target when a played candle reaches it (at the open past it), or at
+prices, validated on the right side). Your entries: any candle of the day from the first one (9:30) until the 15:55 close-out
+(the strategies' 9:45-15:30 window is theirs only); `tlWatchMine` closes at the stop or target when a played candle reaches it (at the open past it), or at
 15:55. Prices come from `GET /api/tlsim/price?date&tf&t&right&spy&kind=entry|exit[&level][&strike]`
 (`tlsim.manual_price`: option close on that candle +1¢ to buy, −1¢ to sell, or `option_at_exit` with a stop/target
 level; today: the live quote, ask to buy and bid to sell). 4h candles were added for it (`TFS["4h"] = (240, 30)`:

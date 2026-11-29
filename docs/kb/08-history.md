@@ -48,7 +48,8 @@ the early work; `git log` has every commit message.
 | 11-28 | `dc38073` | This knowledge base (`docs/kb/`) and `CLAUDE.md` |
 | 11-28 | `b669811` | Trend line sim strategies **C** (the Charts tab's break and retest on line keeper lines, guard exit) and **Tori Trades** (the same on Auto trend lines), after the owner asked how the sim compares with the Charts tab. C −$618, Tori Trades −$959 over 40 days. 547 tests |
 | 11-29 | `1f1d1c1` | Charts tab: dragging back no longer snaps to the newest candles (an indicator pane's reset pulled the chart back); **1h and 4h line keepers**. Trend line sim: keeps your zoom while playing; **1m / 5m / 1h candle switch** with warm-up days and option candles of the same size (5m: C +$662, Tori Trades +$979). 553 tests |
-| 11-29 | (next) | Trend line sim **Manual mode**: you place calls and puts (with optional stop and target) while the candles play and the lines draw themselves; priced on the real option (`/api/tlsim/price`); 4h candles in the sim. 555 tests |
+| 11-29 | `ff700f7` | Trend line sim **Manual mode**: you place calls and puts (with optional stop and target) while the candles play and the lines draw themselves; priced on the real option (`/api/tlsim/price`); 4h candles in the sim. 555 tests |
+| 11-29 | (next) | Sim fixes after the owner's testing: a chosen day shows and plays **only its own candles** from 9:30 (warm-up days hidden, used for lines/Stochastic); your manual trades from the first candle (no 9:45 limit, no "play on to its first candle" block); zoom kept when stepping back with Follow off; keys work after typing a stop; settings remembered on reload |
 
 ## Questions answered along the way (no code change)
 
