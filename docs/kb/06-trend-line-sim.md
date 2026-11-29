@@ -86,6 +86,18 @@ trading clock): no differences. Page fixes the same day: playing no longer reset
 view at your width), a live refresh and the Follow box keep the zoom, and a slow older request can't overwrite a newer
 one (`TL.seq`).
 
+## Manual mode (since 2026-11-29)
+
+The mode select (`#tl-mode`: "Auto: the strategy trades" / "Manual: you trade"). In Manual, `tlTrades()` returns your
+trades (`TL.mine`, localStorage `tl-mine-<date>-<tf>`), so the strategy's trades are hidden while its lines and
+Break/Retest marks still draw. Buttons and keys: Buy call (C), Buy put (P), Close (X), optional Stop/Target (SPY
+prices, validated on the right side). Entries only on the day itself, on candles closing 9:45-15:30 (half days: the
+day's rules); `tlWatchMine` closes at the stop or target when a played candle reaches it (at the open past it), or at
+15:55. Prices come from `GET /api/tlsim/price?date&tf&t&right&spy&kind=entry|exit[&level][&strike]`
+(`tlsim.manual_price`: option close on that candle +1¢ to buy, −1¢ to sell, or `option_at_exit` with a stop/target
+level; today: the live quote, ask to buy and bid to sell). 4h candles were added for it (`TFS["4h"] = (240, 30)`:
+two candles a day, 9:30-13:30 and 13:30-16:00; the strategies make no 4h trades in 40 days, the lines are there).
+
 ## Option pricing
 
 1 contract, 0DTE, strike = nearest dollar to the entry (the next strike if that one has no price), call for buy,

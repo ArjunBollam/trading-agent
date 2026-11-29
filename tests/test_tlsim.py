@@ -265,3 +265,52 @@ def test_the_live_sim_builds_its_candles_from_today_and_the_warm_up_days():
     one = tlsim.live_bars(minutes, time(16), now, "1m")
     assert one[0].t.date() == DAY and one[-1].t == datetime.combine(DAY, time(11, 1), tzinfo=TZ)
     assert tlsim.live_bars(minutes, time(16), now - timedelta(days=1, hours=3), "5m") == []  # nothing yet that day
+
+
+class FakeData:
+    """tlsim.Data's two calls, from fixed candles: SPY's 1-minute ones and one option's."""
+
+    def __init__(self, spy, chains):
+        self._spy, self._chains = spy, chains
+
+    def spy(self, day, close):
+        return self._spy
+
+    def chains(self, day, close, symbols):
+        return {s: self._chains.get(s, []) for s in symbols}
+
+
+def test_a_manual_trade_is_priced_on_the_option_like_the_strategies_trades():
+    """Manual mode: you buy at a candle's close (the option's close there, a cent worse) and sell at a later close, or
+    where SPY reached your stop or target inside a candle; on 5-minute candles, the option's 5-minute candles."""
+    t0 = datetime.combine(DAY, time(10, 0), tzinfo=TZ)
+    spy = [Bar(t0 + timedelta(minutes=m), 600, 600.5, 599.5, 600 + m / 100, 1) for m in range(15)]
+    opt = [[int((t0 + timedelta(minutes=m)).timestamp()), 2.0 + m / 10, 2.2 + m / 10, 1.8 + m / 10, 2.1 + m / 10, 5] for m in range(15)]
+    data = FakeData(spy, {"SPY261125C00600000": opt})
+    t = int(t0.timestamp())
+    got = tlsim.manual_price(data, DAY, time(16), "1m", t, "C", 600.0, "entry")
+    assert got == {"symbol": "SPY261125C00600000", "strike": 600, "right": "C", "price": 2.11}
+    five = int((t0 + timedelta(minutes=5)).timestamp())
+    sold = tlsim.manual_price(data, DAY, time(16), "5m", five, "C", 600.0, "exit", strike=600)
+    assert sold["price"] == round(2.1 + 0.9 - 0.01, 2)  # the 10:05-10:10 candle's close is the 10:09 minute's
+    stopped = tlsim.manual_price(data, DAY, time(16), "5m", five, "C", 600.0, "exit", level=599.5, strike=600)
+    assert stopped["price"] == round(1.8 + 0.5 - 0.01, 2)  # SPY at its low: the call at its low (that candle's lowest minute)
+    gap = tlsim.manual_price(FakeData(spy, {}), DAY, time(16), "1m", t, "P", 600.0, "entry")
+    assert gap["price"] is None and gap["symbol"] == "SPY261125P00600000"
+
+
+def test_the_price_route_checks_what_it_is_asked(tmp_path):
+    from starlette.testclient import TestClient
+
+    from paperbot.web.server import create_app
+
+    import yaml
+
+    raw = yaml.safe_load(open("config.yaml"))
+    raw["log_dir"] = str(tmp_path / "logs")
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    client = TestClient(create_app(path, token="t0k"), base_url="http://127.0.0.1")
+    assert client.get("/api/tlsim/price?date=2026-11-25&tf=5m&t=1&right=X&spy=600&kind=entry").status_code == 400
+    assert client.get("/api/tlsim/price?date=nope&tf=5m&t=1&right=C&spy=600&kind=entry").status_code == 400
+    assert client.get("/api/tlsim/price?date=2026-11-25&tf=2h&t=1&right=C&spy=600&kind=entry").status_code == 400

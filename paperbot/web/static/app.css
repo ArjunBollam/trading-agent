@@ -521,3 +521,10 @@ table.tl-list tr.total td { font-weight: 600; }
 .tl-ev.up b, .tl-ev.down b { color: inherit; }
 .tl-rules p { margin: 6px 0; line-height: 1.45; }
 @media (max-width: 1100px) { .tl-layout { grid-template-columns: 1fr; } }
+.tl-manual { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px; margin-bottom: 8px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); font-size: 13px; }
+.tl-manual[hidden] { display: none; }
+.tl-manual button { padding: 5px 12px; font-weight: 600; }
+.tl-manual .tl-call { color: #22c55e; } .tl-manual .tl-put { color: #ef4444; }
+.tl-manual input { width: 84px; padding: 4px 6px; }
+.tl-manual .spacer { flex: 1; }

@@ -341,7 +341,10 @@
           <option value="T">Tori Trades: break and retest, auto lines</option>
         </select>
         <select id="tl-tf" title="Candle size: lines, signals and trades all on these candles">
-          <option value="1m" selected>1m</option><option value="5m">5m</option><option value="1h">1h</option>
+          <option value="1m" selected>1m</option><option value="5m">5m</option><option value="1h">1h</option><option value="4h">4h</option>
+        </select>
+        <select id="tl-mode" title="Auto: the chosen strategy trades. Manual: you place the trades as the candles play">
+          <option value="auto" selected>Auto: the strategy trades</option><option value="manual">Manual: you trade</option>
         </select>
         <select id="tl-day" title="A past day of the backtest, or today live"></select>
         <span class="seg tl-player" role="group" aria-label="Player">
@@ -360,6 +363,16 @@
         <label class="overlay-toggle" title="Keep the newest candle in view"><input type="checkbox" id="tl-follow" checked> Follow</label>
         <span id="tl-clock" class="muted"></span>
       </div>
+      <div class="tl-manual" id="tl-manual" hidden>
+        <button type="button" id="tl-buy-call" class="tl-call" title="Buy 1 call, 0DTE at the strike nearest SPY, at this candle's close (key C)">Buy call</button>
+        <button type="button" id="tl-buy-put" class="tl-put" title="Buy 1 put, 0DTE at the strike nearest SPY, at this candle's close (key P)">Buy put</button>
+        <button type="button" id="tl-close" title="Sell it at this candle's close (key X)">Close</button>
+        <label title="Optional: SPY price where it's sold if reached (under SPY for a call, over it for a put)">Stop <input type="number" id="tl-stop" step="0.01" size="7" placeholder="SPY"></label>
+        <label title="Optional: SPY price where it's sold if reached (over SPY for a call, under it for a put)">Target <input type="number" id="tl-target" step="0.01" size="7" placeholder="SPY"></label>
+        <span id="tl-pos" class="muted"></span>
+        <span class="spacer"></span>
+        <button type="button" id="tl-clear-mine" title="Remove your trades on this day and candle size">Clear my trades</button>
+      </div>
       <input type="range" id="tl-scrub" min="0" max="0" value="0" title="Drag to any candle">
       <div class="tl-layout">
         <div class="tl-main">
@@ -369,7 +382,7 @@
         </div>
         <aside class="tl-side">
           <div class="panel"><h3>Backtest</h3><div id="tl-summary"></div></div>
-          <div class="panel"><h3>This day's trades</h3><div id="tl-trades"></div></div>
+          <div class="panel"><h3 id="tl-trades-title">This day's trades</h3><div id="tl-trades"></div></div>
           <div class="panel"><h3>What happened</h3><div id="tl-log" class="tl-log"></div></div>
           <details class="panel">
             <summary><b>How it works</b></summary>

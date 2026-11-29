@@ -61,8 +61,8 @@ class Params:
     flat_at: time = time(15, 55)
 
 
-TF_LABEL = {1: "1m", 5: "5m", 60: "1h"}
-TFS = {"1m": (1, 0), "5m": (5, 2), "1h": (60, 15)}  # the sim's candle sizes: minutes, and earlier sessions to warm up on
+TF_LABEL = {1: "1m", 5: "5m", 60: "1h", 240: "4h"}
+TFS = {"1m": (1, 0), "5m": (5, 2), "1h": (60, 15), "4h": (240, 30)}  # candle minutes, earlier sessions to warm up on
 
 
 def rth_minutes(bars: list[Bar]) -> list[float]:
@@ -809,7 +809,7 @@ def backtest(data: Data, days: list[tuple[date, time]], out: Path, p: Params = P
         span = every_day[max(0, k - warm):k + 1]
         raw = [b for d_, c_ in span for b in data.spy(d_, c_)]
         bars = to_step(raw, step)
-        if len([b for b in bars if b.t.date() == day]) < (30 if step == 1 else 3):
+        if len([b for b in bars if b.t.date() == day]) < (30 if step == 1 else 1):
             say(f"{day} {tf}: no candles, skipped")
             continue
         res = run_day(bars, p, close, step)
@@ -834,6 +834,29 @@ def backtest(data: Data, days: list[tuple[date, time]], out: Path, p: Params = P
         summary.update({k: v for k, v in part.items()})
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
     return part
+
+
+def manual_price(data: "Data", day: date, close: time, tf: str, t: int, right: str, spy: float, kind: str,
+                 level: float | None = None, strike: int | None = None) -> dict:
+    """A trade you place yourself in the sim's Manual mode, on a past day: the 0DTE contract at the strike nearest SPY
+    (or `strike`), priced as the strategies' trades are. Entry ("entry"): the option's close on the candle starting at
+    `t`, a cent worse. Exit ("exit"): its close, a cent worse; or, with `level` (your stop or target, reached inside that
+    candle), where SPY reached it (option_at_exit). Returns {symbol, strike, right, price} (price None in a data gap)."""
+    step = TFS[tf][0]
+    strike = int(strike if strike is not None else round(spy))
+    sym = option_symbol(day, right, strike)
+    series = chains_to_step(data.chains(day, close, {sym}), step).get(sym) or []
+    if kind == "entry":
+        px = option_price(series, t)
+        return {"symbol": sym, "strike": strike, "right": right, "price": round(px + COST, 2) if px is not None else None}
+    bar = next((b for b in to_step(data.spy(day, close), step) if int(b.t.timestamp()) == t), None)
+    if level is None or bar is None:
+        px = option_price(series, t)
+    else:
+        tr = Trade("M", "M", "long" if right == "C" else "short", 0, t, spy, level, None, 0.0, 0, "", exit_t=t,
+                   exit=round(level, 2), why="stop")
+        px = option_at_exit(series, tr, bar)
+    return {"symbol": sym, "strike": strike, "right": right, "price": round(max(px - COST, 0.0), 2) if px is not None else None}
 
 
 # ---------- live (paper only: simulated fills on the latest option quote) ----------

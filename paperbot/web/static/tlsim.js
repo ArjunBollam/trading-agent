@@ -3,7 +3,7 @@
    exits. Paper only: nothing here, or in the server behind it, places an order. */
 
 const TL = {
-  summary: null, data: null, day: null, variant: "A2", tf: "1m", k: 0, playing: false, timer: null, speed: 4, follow: true,
+  summary: null, data: null, day: null, variant: "A2", tf: "1m", mode: "auto", mine: [], k: 0, playing: false, timer: null, speed: 4, follow: true,
   chart: null, candles: null, kLine: null, dLine: null, prim: null, idx: new Map(), events: [], started: false, liveTimer: null,
 };
 const TL_COLORS = { support: "#26a69a", resistance: "#ef5350" };
@@ -24,7 +24,7 @@ class TlDrawing {
     const X = (L) => ts.logicalToCoordinate(L);
     const Y = (p) => this.series.priceToCoordinate(p);
     // a line's price at candle L, on the regular-hours clock the engine used (d.x: minutes; nights don't count)
-    const step = { "1m": 1, "5m": 5, "1h": 60 }[d.tf || "1m"];
+    const step = { "1m": 1, "5m": 5, "1h": 60, "4h": 240 }[d.tf || "1m"];
     const xAt = (L) => (L <= k ? d.x[Math.max(0, Math.round(L))] : d.x[k] + (L - k) * step);
     const lineAt = (ln, L) => (d.x && ln.i1 != null ? ln.p1 + ln.slope * (xAt(L) - d.x[ln.i1])
       : ln.p1 + ln.slope * ((L <= k ? d.bars[Math.max(0, Math.round(L))][0] : tk + (L - k) * 60) - ln.t1) / 60);
@@ -36,7 +36,7 @@ class TlDrawing {
         const a = TL.idx.get(t.entry_t), z = t.exit_t != null && t.exit_t <= tk ? TL.idx.get(t.exit_t) : k;
         const x1 = X(a), x2 = X(Math.max(z, a + 1));
         if (x1 == null || x2 == null) continue;
-        if (t.target == null) { // C and Tori Trades: no target; the stop trails along the floor line, candle by candle
+        if (t.trail) { // C and Tori Trades: no target; the stop trails along the floor line, candle by candle
           const pts = (t.trail || []).filter((q) => q[0] <= tk && TL.idx.has(q[0])).map((q) => [X(TL.idx.get(q[0])), Y(q[1])]);
           const ye = Y(t.entry);
           if (ye != null) {
@@ -53,15 +53,20 @@ class TlDrawing {
           }
           continue;
         }
-        const ye = Y(t.entry), yt = Y(t.target), ys = Y(t.stop);
-        if (ye == null || yt == null || ys == null) continue;
-        ctx.fillStyle = "rgba(38,166,154,0.18)"; ctx.fillRect(x1, Math.min(ye, yt), x2 - x1, Math.abs(yt - ye));
-        ctx.fillStyle = "rgba(239,83,80,0.18)"; ctx.fillRect(x1, Math.min(ye, ys), x2 - x1, Math.abs(ys - ye));
-        ctx.strokeStyle = "rgba(200,200,200,0.6)"; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
-        ctx.beginPath(); ctx.moveTo(x1, ye); ctx.lineTo(x2, ye); ctx.stroke(); ctx.setLineDash([]);
+        // the target (green) and stop (red) boxes; a manual trade may have either, both or neither
+        const ye = Y(t.entry), yt = t.target != null ? Y(t.target) : null, ys = t.stop != null ? Y(t.stop) : null;
+        if (ye == null) continue;
         ctx.textAlign = "left";
-        ctx.fillStyle = "#4fc0a8"; ctx.fillText(`target ${num(t.target)}`, x1 + 3, yt + (yt < ye ? 12 : -4));
-        ctx.fillStyle = "#f77c80"; ctx.fillText(`stop ${num(t.stop)}`, x1 + 3, ys + (ys > ye ? -4 : 12));
+        if (yt != null) {
+          ctx.fillStyle = "rgba(38,166,154,0.18)"; ctx.fillRect(x1, Math.min(ye, yt), x2 - x1, Math.abs(yt - ye));
+          ctx.fillStyle = "#4fc0a8"; ctx.fillText(`target ${num(t.target)}`, x1 + 3, yt + (yt < ye ? 12 : -4));
+        }
+        if (ys != null) {
+          ctx.fillStyle = "rgba(239,83,80,0.18)"; ctx.fillRect(x1, Math.min(ye, ys), x2 - x1, Math.abs(ys - ye));
+          ctx.fillStyle = "#f77c80"; ctx.fillText(`stop ${num(t.stop)}`, x1 + 3, ys + (ys > ye ? -4 : 12));
+        }
+        ctx.strokeStyle = t.variant === "M" ? "rgba(96,165,250,0.9)" : "rgba(200,200,200,0.6)"; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(x1, ye); ctx.lineTo(x2, ye); ctx.stroke(); ctx.setLineDash([]);
       }
       // the trend lines: the ones drawn by now, from their first point to just past the newest candle
       for (const ln of tlLines()) {
@@ -93,6 +98,7 @@ class TlDrawing {
 }
 
 function tlTrades() {
+  if (TL.mode === "manual") return TL.mine; // yours; the strategy's own trades stay hidden
   return (TL.data?.trades?.[TL.variant] || []);
 }
 
@@ -166,7 +172,7 @@ function tlSummary() {
     el.innerHTML = `<p class="muted">No backtest on ${esc(TL.tf)} candles yet. Run <b>Trend line backtest</b> on the Paper bot tab (or <code>paperbot tl-sim</code>): a few minutes.</p>`;
     return;
   }
-  const size = { "1m": "1-minute", "5m": "5-minute", "1h": "1-hour" }[TL.tf];
+  const size = { "1m": "1-minute", "5m": "5-minute", "1h": "1-hour", "4h": "4-hour" }[TL.tf];
   el.innerHTML = `<div class="muted small">${esc(s.from)} to ${esc(s.to)}, SPY ${size} candles, 1 contract per trade, 0DTE at the strike nearest the entry</div>
     <table class="grid tl-sum"><tr><th>Strategy</th><th>Trades</th><th>Win rate</th><th>Options</th><th>SPY</th></tr>` +
     Object.entries(s.variants).map(([v, r]) => `<tr class="${v === TL.variant ? "on" : ""}" data-v="${v}" title="Wins are trades whose option closed above its entry. ${r.targets} hit the target, ${r.stops} the stop, ${r.timeouts} closed at the end of the day. Average win ${money(r.avg_win)}, average loss ${money(r.avg_loss)}, worst drawdown ${money(r.max_drawdown)}.${r.priced < r.trades ? ` ${r.trades - r.priced} trade(s) had no option price (a gap in the option data) and aren't counted in the dollars or win rate.` : ""}">
@@ -213,6 +219,7 @@ function tlSetData(d, fresh, toEnd = false) {
   const keepT = TL.data?.bars[TL.k]?.[0];
   TL.data = d;
   TL.idx = new Map(d.bars.map((b, i) => [b[0], i]));
+  tlLoadMine();
   TL.events = tlEvents();
   const n = d.bars.length;
   $("#tl-scrub").max = Math.max(0, n - 1);
@@ -252,9 +259,9 @@ function tlEvents() {
     const i = TL.idx.get(t.entry_t), o = t.option;
     const what = t.side === "long" ? "BUY 1 call" : "BUY 1 put";
     out.push({ i, cls: t.side === "long" ? "up" : "down", trade: t,
-      text: `${esc(t.text)} → <b>${what}${o ? ` ${o.strike} (${esc(o.symbol)})` : ""}</b>${o?.entry != null ? ` at $${num(o.entry)}` : " (no option price)"}; ${t.target == null ? `stop at the line, ${num(t.stop)}, trailing with the lines; no target (it rides the trend)` : `stop ${num(t.stop)}, target ${num(t.target)} (risk ${num(t.risk)} on SPY)`}.` });
+      text: `${esc(t.text)} → <b>${what}${o ? ` ${o.strike} (${esc(o.symbol)})` : ""}</b>${o?.entry != null ? ` at $${num(o.entry)}` : " (no option price)"}; ${t.trail ? `stop at the line, ${num(t.stop)}, trailing with the lines; no target (it rides the trend)` : t.variant === "M" ? `${t.stop != null ? `stop ${num(t.stop)}` : "no stop"}, ${t.target != null ? `target ${num(t.target)}` : "no target"}` : `stop ${num(t.stop)}, target ${num(t.target)} (risk ${num(t.risk)} on SPY)`}.` });
     if (t.exit_t != null && TL.idx.has(t.exit_t)) {
-      const why = { stop: "Stop hit", target: "Target reached", time: "Closed at the end of the day", line: "Closed through its floor line (the guard's EXIT)" }[t.why];
+      const why = { stop: "Stop hit", target: "Target reached", time: "Closed at the end of the day", line: "Closed through its floor line (the guard's EXIT)", you: "You closed it" }[t.why];
       out.push({ i: TL.idx.get(t.exit_t), cls: t.option?.pnl > 0 ? "up" : "down", trade: t,
         text: `${why} at ${num(t.exit)} on SPY (${t.spy_pnl >= 0 ? "+" : ""}${num(t.spy_pnl)}): option sold at ${o?.exit != null ? "$" + num(o.exit) : "–"}, <b>${o?.pnl != null ? money(o.pnl) : "no option price"}</b>.` });
     }
@@ -270,7 +277,12 @@ function tlDayTrades() {
         <td>${o.strike ?? "–"} ${o.entry != null ? "@" + num(o.entry) : ""}</td><td>${t.exit_t ? tlHM(t.exit_t) : "open"}${o.exit != null ? " @" + num(o.exit) : ""}</td>
         <td>${t.why || ""}</td><td class="${(o.pnl ?? 0) >= 0 ? "up" : "down"}">${o.pnl != null ? money(o.pnl) : "–"}</td></tr>`; }).join("") +
     `<tr class="total"><td colspan="5">Day</td><td>${money(rows.reduce((s, t) => s + (t.option?.pnl || 0), 0))}</td></tr></table>`
-    : `<p class="muted">No trades for this strategy on this day.</p>`;
+    : `<p class="muted">${TL.mode === "manual" ? "No trades of yours yet. Play the candles and press Buy call or Buy put (keys C and P), then Close (X)." : "No trades for this strategy on this day."}</p>`;
+  if (TL.mode === "manual" && rows.length) {
+    const done = rows.filter((t) => t.option?.pnl != null), wins = done.filter((t) => t.option.pnl > 0).length;
+    $("#tl-trades").insertAdjacentHTML("beforeend", `<div class="muted small">${done.length} closed, ${wins} won (${done.length ? Math.round(100 * wins / done.length) : 0}%). Kept in this browser for this day and candle size.</div>`);
+  }
+  $("#tl-trades-title").textContent = TL.mode === "manual" ? "Your trades" : "This day's trades";
   $$("#tl-trades tr[data-i]").forEach((tr) => tr.addEventListener("click", () => tlGo(Number(tr.dataset.i))));
 }
 
@@ -323,6 +335,7 @@ function tlRender(rescale = false) {
   $("#tl-log").innerHTML = past.map((e) => `<div class="tl-ev ${e.cls}" data-i="${e.i}"><span class="muted">${tlHM(d.bars[e.i][0])}</span> ${e.text}</div>`).join("");
   $$("#tl-log .tl-ev").forEach((el) => el.addEventListener("click", () => tlGo(Number(el.dataset.i))));
   $("#tl-play").textContent = TL.playing ? "❚❚ Pause" : "▶ Play";
+  if (TL.mode === "manual") { tlWatchMine(); tlPosText(); }
 }
 
 function tlOpenText(tk) {
@@ -330,9 +343,112 @@ function tlOpenText(tk) {
   if (!t) return "";
   const b = TL.data.bars[TL.k];
   const move = t.side === "long" ? b[4] - t.entry : t.entry - b[4];
-  const trail = t.target == null ? (t.trail || []).filter((q) => q[0] <= tk).at(-1)?.[1] : null;
+  const trail = t.trail ? t.trail.filter((q) => q[0] <= tk).at(-1)?.[1] : null;
   return `In a ${t.side === "long" ? "call" : "put"} since ${tlHM(t.entry_t)}: SPY ${num(b[4])}, ${move >= 0 ? "+" : ""}${num(move)} from the entry; ` +
-    (t.target == null ? `stop ${num(trail ?? t.stop)}, trailing with the lines, no target.` : `stop ${num(t.stop)}, target ${num(t.target)}.`);
+    (t.trail ? `stop ${num(trail ?? t.stop)}, trailing with the lines, no target.`
+      : `${t.stop != null ? `stop ${num(t.stop)}` : "no stop"}, ${t.target != null ? `target ${num(t.target)}` : "no target"}.`);
+}
+
+/* ---------- Manual mode: you place the trades; the candles play and the lines draw themselves as before ---------- */
+
+const tlMineKey = () => `tl-mine-${TL.data?.date}-${TL.tf}`;
+const tlDateOf = (t) => new Date(t * 1000).toLocaleDateString("en-CA", { timeZone: ET });
+
+function tlLoadMine() {
+  try { TL.mine = JSON.parse(localStorage.getItem(tlMineKey()) || "[]"); } catch { TL.mine = []; }
+}
+
+function tlSaveMine() {
+  try { localStorage.setItem(tlMineKey(), JSON.stringify(TL.mine)); } catch { /* private window */ }
+  TL.events = tlEvents();
+  tlDayTrades();
+  tlRender();
+}
+
+function tlOpenMine() {
+  return TL.mine.find((t) => !t.why);
+}
+
+// the price of your trade on that candle, from the server (the option's real candles, or its quote today)
+async function tlPriceMine(t, kind, at, level = null) {
+  const d = TL.data, b = d.bars[at];
+  const q = new URLSearchParams({ date: d.date, tf: TL.tf, t: b[0], right: t.option.right, spy: t.entry, kind,
+    ...(t.option.strike != null ? { strike: t.option.strike } : {}), ...(level != null ? { level } : {}) });
+  return api(`/api/tlsim/price?${q}`);
+}
+
+async function tlBuy(side) {
+  const d = TL.data;
+  if (!d || TL.mode !== "manual") return;
+  if (tlOpenMine()) { toast("Close your open trade first (X)", true); return; }
+  const b = d.bars[TL.k];
+  if (tlDateOf(b[0]) !== d.date) { toast(`Trades are on ${d.date} itself: play on to its first candle`, true); return; }
+  const step = { "1m": 1, "5m": 5, "1h": 60, "4h": 240 }[TL.tf], end = tlHM(b[0] + step * 60);
+  const first = d.rules?.first_entry || "09:45", last = d.rules?.last_entry || "15:30";
+  if (end < first || end > last) { toast(`Entries are on candles closing ${first} to ${last} ET, as for the strategies (this one closes at ${end})`, true); return; }
+  const call = side === "long";
+  const stop = $("#tl-stop").value === "" ? null : Number($("#tl-stop").value);
+  const target = $("#tl-target").value === "" ? null : Number($("#tl-target").value);
+  if (stop != null && (call ? stop >= b[4] : stop <= b[4])) { toast(`A ${call ? "call" : "put"}'s stop goes ${call ? "under" : "over"} SPY (${num(b[4])})`, true); return; }
+  if (target != null && (call ? target <= b[4] : target >= b[4])) { toast(`A ${call ? "call" : "put"}'s target goes ${call ? "over" : "under"} SPY (${num(b[4])})`, true); return; }
+  tlPause();
+  const t = { variant: "M", kind: "M", side, entry_i: TL.k, entry_t: b[0], entry: b[4], stop, target,
+    risk: stop != null ? Math.round(Math.abs(b[4] - stop) * 100) / 100 : null,
+    text: `You bought 1 ${call ? "call" : "put"} at the ${tlHM(b[0])} candle's close, SPY ${num(b[4])}`,
+    exit_t: null, exit: null, why: null, spy_pnl: null, checked: b[0],
+    option: { symbol: null, strike: Math.round(b[4]), right: call ? "C" : "P", entry: null, exit: null, pnl: null } };
+  try {
+    const q = await tlPriceMine(t, "entry", TL.k);
+    Object.assign(t.option, { symbol: q.symbol, strike: q.strike, entry: q.price });
+    if (q.price == null) toast("No option price on that candle (a gap in the option data): the trade counts on SPY only", true);
+  } catch (e) { toast(e.message, true); return; }
+  TL.mine.push(t);
+  tlSaveMine();
+}
+
+async function tlCloseMine(why = "you", at = TL.k, level = null) {
+  const t = tlOpenMine();
+  if (!t || t.pending) return;
+  const b = TL.data.bars[at], px = level ?? b[4];
+  t.pending = true;
+  try {
+    const q = await tlPriceMine(t, "exit", at, level);
+    Object.assign(t, { exit_t: b[0], exit: Math.round(px * 100) / 100, why,
+      spy_pnl: Math.round(((t.side === "long" ? px - t.entry : t.entry - px)) * 100) / 100 });
+    t.option.exit = q.price;
+    t.option.pnl = q.price != null && t.option.entry != null ? Math.round(100 * (q.price - t.option.entry) * 100) / 100 : null;
+  } catch (e) { toast(e.message, true); } finally { delete t.pending; }
+  tlSaveMine();
+}
+
+// as the candles play: your stop or target reached inside a candle (past its open: at the open), or the day's close
+function tlWatchMine() {
+  const t = tlOpenMine(), d = TL.data;
+  if (!t || t.pending || !d) return;
+  const step = { "1m": 1, "5m": 5, "1h": 60, "4h": 240 }[TL.tf];
+  const flat = d.rules?.flat_at || "15:55";
+  for (let j = (TL.idx.get(t.checked) ?? TL.k) + 1; j <= TL.k; j++) {
+    const b = d.bars[j], long = t.side === "long";
+    t.checked = b[0];
+    if (t.stop != null && (long ? b[3] <= t.stop : b[2] >= t.stop)) { tlCloseMine("stop", j, long ? Math.min(t.stop, b[1]) : Math.max(t.stop, b[1])); return; }
+    if (t.target != null && (long ? b[2] >= t.target : b[3] <= t.target)) { tlCloseMine("target", j, long ? Math.max(t.target, b[1]) : Math.min(t.target, b[1])); return; }
+    if (tlHM(b[0] + step * 60) >= flat || tlDateOf(b[0]) !== d.date) { tlCloseMine("time", j); return; }
+  }
+}
+
+function tlPosText() {
+  const t = tlOpenMine(), el = $("#tl-pos");
+  if (!el) return;
+  if (!t) { el.textContent = "No open trade."; return; }
+  const b = TL.data.bars[TL.k], move = t.side === "long" ? b[4] - t.entry : t.entry - b[4];
+  el.innerHTML = `<b>${t.side === "long" ? "Call" : "Put"} ${t.option.strike}</b> from ${tlHM(t.entry_t)} at ${t.option.entry != null ? "$" + num(t.option.entry) : "–"}: ` +
+    `SPY <span class="${move >= 0 ? "up" : "down"}">${move >= 0 ? "+" : ""}${num(move)}</span> since the entry`;
+}
+
+function tlSetMode(mode) {
+  TL.mode = mode;
+  $("#tl-manual").hidden = mode !== "manual";
+  if (TL.data) { tlLoadMine(); TL.events = tlEvents(); tlDayTrades(); tlRender(); }
 }
 
 function tlGo(k) {
@@ -374,6 +490,14 @@ function tlSetVariant(v) {
 function tlWire() {
   $("#tl-variant").addEventListener("change", (e) => tlSetVariant(e.target.value));
   $("#tl-tf").addEventListener("change", (e) => { TL.tf = e.target.value; tlFillDays(); tlSummary(); tlLoadDay($("#tl-day").value); });
+  $("#tl-mode").addEventListener("change", (e) => tlSetMode(e.target.value));
+  $("#tl-buy-call").addEventListener("click", () => tlBuy("long"));
+  $("#tl-buy-put").addEventListener("click", () => tlBuy("short"));
+  $("#tl-close").addEventListener("click", () => (tlOpenMine() ? tlCloseMine("you") : toast("No open trade to close", true)));
+  $("#tl-clear-mine").addEventListener("click", () => {
+    if (TL.mine.length && confirm(`Remove your ${TL.mine.length} trade(s) on ${TL.data?.date}, ${TL.tf} candles?`)) { TL.mine = []; tlSaveMine(); }
+  });
+  $(".tl-manual").addEventListener("mousedown", (e) => { if (e.target.tagName === "BUTTON") e.preventDefault(); });
   $("#tl-day").addEventListener("change", (e) => tlLoadDay(e.target.value));
   $("#tl-play").addEventListener("click", () => (TL.playing ? tlPause() : tlPlay()));
   $("#tl-back").addEventListener("click", () => { tlPause(); tlGo(TL.k - 1); });
@@ -394,6 +518,9 @@ function tlWire() {
     else if (e.key === "ArrowLeft") { e.preventDefault(); tlPause(); tlGo(TL.k - (e.shiftKey ? 10 : 1)); }
     else if (e.key === "Home") { tlPause(); tlGo(0); }
     else if (e.key === "End") { tlPause(); tlGo(Infinity); }
+    else if (TL.mode === "manual" && !e.metaKey && !e.ctrlKey && (e.key === "c" || e.key === "C")) tlBuy("long");
+    else if (TL.mode === "manual" && !e.metaKey && !e.ctrlKey && (e.key === "p" || e.key === "P")) tlBuy("short");
+    else if (TL.mode === "manual" && !e.metaKey && !e.ctrlKey && (e.key === "x" || e.key === "X")) tlCloseMine("you");
   });
 }
 

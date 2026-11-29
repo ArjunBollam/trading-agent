@@ -68,7 +68,8 @@ Tab switching: `showTab(name)` in `app.js` toggles `.tab.active` and calls `load
 | `/api/coach` | GET | The AI read on held positions |
 | `/api/tlsim` | GET | Trend line sim backtest summary (`{"ready": false}` before one is run) |
 | `/api/tlsim/day?date=YYYY-MM-DD` | GET | One backtest day (404 if not run, 400 on a bad date) |
-| `/api/tlsim/live` | GET | Today's live view (cached 10 s; `{"closed": true}` when the market is closed) |
+| `/api/tlsim/live` | GET | Today's live view (`?tf=`; cached 10 s; `{"closed": true}` when the market is closed) |
+| `/api/tlsim/price` | GET | Manual mode: a trade's option price on a candle (`tlsim.manual_price`; today the live quote) |
 
 ## Paper bot tab commands (`COMMANDS` in server.py)
 

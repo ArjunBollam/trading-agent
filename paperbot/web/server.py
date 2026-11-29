@@ -551,7 +551,7 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
 
         day, tf = request.query_params.get("date", ""), request.query_params.get("tf", "1m")
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or tf not in tlsim.TFS:
-            return error("date must be YYYY-MM-DD and tf one of 1m, 5m, 1h")
+            return error("date must be YYYY-MM-DD and tf one of 1m, 5m, 1h, 4h")
         try:
             return JSONResponse(json.loads((cfg().log_dir / "tlsim" / "days" / tlsim.day_file(date.fromisoformat(day), tf)).read_text()))
         except (OSError, ValueError):
@@ -565,7 +565,7 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
         now = datetime.now(c.schedule.tz)
         tf = request.query_params.get("tf", "1m")
         if tf not in tlsim.TFS:
-            return error("tf must be 1m, 5m or 1h")
+            return error("tf must be 1m, 5m, 1h or 4h")
         hit = held_live.get(tf)
         if hit and (now - hit[0]).total_seconds() < 10:
             return JSONResponse(hit[1])
@@ -578,6 +578,41 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
         view["close"] = f"{close:%H:%M}"
         held_live[tf] = (now, view)
         return JSONResponse(view)
+
+    async def tlsim_price(request: Request) -> Response:
+        """Manual mode: the price of a trade you place on the replay (paperbot/tlsim.py manual_price). Read-only: nothing
+        is ordered. Today (live) it's the option's quote now: the ask to buy, the bid to sell."""
+        from .. import tlsim
+
+        q = request.query_params
+        try:
+            day, tf, t = date.fromisoformat(q.get("date", "")), q.get("tf", "1m"), int(q.get("t", ""))
+            right, kind, spy = q.get("right", ""), q.get("kind", ""), float(q.get("spy", ""))
+            level = float(q["level"]) if q.get("level") else None
+            strike = int(q["strike"]) if q.get("strike") else None
+        except (ValueError, TypeError):
+            return error("date, tf, t, right, kind and spy are needed")
+        if tf not in tlsim.TFS or right not in ("C", "P") or kind not in ("entry", "exit"):
+            return error("tf 1m/5m/1h/4h, right C or P, kind entry or exit")
+        c = cfg()
+        now = datetime.now(c.schedule.tz)
+        if day == now.date():
+            sym = tlsim.option_symbol(day, right, strike if strike is not None else round(spy))
+            quote = await run_in_threadpool(option_quote, sym)
+            px = None if quote is None else (quote[1] if kind == "entry" else quote[0])
+            return JSONResponse({"symbol": sym, "strike": int(sym[-8:]) // 1000, "right": right,
+                                 "price": round(px, 2) if px is not None else None, "live": True})
+        close = await run_in_threadpool(session_close_on, day)
+        if close is None:
+            return error(f"the market was closed on {day}")
+        if "data" not in held_live:
+            held_live["data"] = tlsim.Data(os.environ.get("ALPACA_API_KEY", ""), os.environ.get("ALPACA_SECRET_KEY", ""),
+                                           c.log_dir / "tlsim" / "cache")
+        try:
+            got = await run_in_threadpool(tlsim.manual_price, held_live["data"], day, close, tf, t, right, spy, kind, level, strike)
+        except Exception as e:
+            return error(f"couldn't price it: {e}")
+        return JSONResponse(got)
 
     async def studies_view(request: Request) -> Response:
         return JSONResponse({"studies": study_catalog()})
@@ -685,6 +720,7 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
         Route("/api/tlsim", tlsim_summary),
         Route("/api/tlsim/day", tlsim_day),
         Route("/api/tlsim/live", tlsim_live),
+        Route("/api/tlsim/price", tlsim_price),
         Route("/api/coach", coach_view),
         Route("/api/drawings", drawings_view, methods=["GET", "POST"]),
         Route("/api/watchlists", watchlists_view, methods=["GET", "POST"]),
@@ -772,6 +808,30 @@ def today_close(now: datetime, held: dict = {}) -> datetime | None:  # noqa: B00
         return None
     held.update(day=now.date(), close=datetime.combine(now.date(), t, tzinfo=now.tzinfo) if t else None, retry=None)
     return held["close"]
+
+
+def option_quote(sym: str, held: dict = {}):  # noqa: B006 - one client per process
+    """An option's latest quote (Alpaca's indicative feed): (bid, ask), or None."""
+    from alpaca.data.enums import OptionsFeed
+    from alpaca.data.historical.option import OptionHistoricalDataClient
+    from alpaca.data.requests import OptionLatestQuoteRequest
+
+    try:
+        if "client" not in held:
+            held["client"] = OptionHistoricalDataClient(os.environ.get("ALPACA_API_KEY", ""), os.environ.get("ALPACA_SECRET_KEY", ""))
+        q = held["client"].get_option_latest_quote(OptionLatestQuoteRequest(symbol_or_symbols=[sym], feed=OptionsFeed.INDICATIVE))[sym]
+        return (float(q.bid_price), float(q.ask_price)) if q.ask_price else None
+    except Exception:
+        return None
+
+
+def session_close_on(day: date, held: dict = {}):  # noqa: B006 - one calendar lookup per day per process
+    """A past day's close from the exchange calendar (13:00 on half days), or None if the market was closed."""
+    if day not in held:
+        from ..broker import AlpacaPaperBroker
+
+        held[day] = AlpacaPaperBroker(os.environ.get("ALPACA_API_KEY", ""), os.environ.get("ALPACA_SECRET_KEY", "")).session_close(day)
+    return held[day]
 
 
 def tl_live(c: Config, now: datetime, held: dict = {}) -> None:  # noqa: B006 - one quote client per process
