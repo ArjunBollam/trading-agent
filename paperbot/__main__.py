@@ -367,13 +367,18 @@ def tl_sim_command(args, config_path: Path) -> int:
     out = cfg.log_dir / "tlsim"
     data = tlsim.Data(os.environ.get("ALPACA_API_KEY", ""), os.environ.get("ALPACA_SECRET_KEY", ""), out / "cache")
     end = d_.fromisoformat(args.end) if args.end else dt_.now(tlsim.ET).date() - td_(days=1)
-    days = data.sessions(end, args.days)
+    tfs = [x.strip() for x in args.tf.split(",") if x.strip()]
+    warm = max(tlsim.TFS[x][1] for x in tfs)
+    sessions = data.sessions(end, args.days + warm)
+    days, warm_days = sessions[-args.days:], sessions[:-args.days]
     print(f"Trend line strategy on SPY, {len(days)} trading days, {days[0][0]} to {days[-1][0]} (read-only, no orders)")
-    summary = tlsim.backtest(data, days, out)
-    for v, r in summary["variants"].items():
-        rate = f"{r['win_rate']:.0f}%" if r["win_rate"] is not None else "-"
-        print(f"{r['name']:26} {r['trades']:4} trades ({r['priced']} with option prices), win rate {rate}, "
-              f"options {r['dollars']:+,.0f} $, SPY {r['spy_points']:+.2f} points")
+    for tf in tfs:
+        summary = tlsim.backtest(data, days, out, tf=tf, warm_days=warm_days, say=lambda s: None)
+        print(f"{tf} candles:")
+        for v, r in summary["variants"].items():
+            rate = f"{r['win_rate']:.0f}%" if r["win_rate"] is not None else "-"
+            print(f"  {r['name']:42} {r['trades']:4} trades ({r['priced']} with option prices), win rate {rate}, "
+                  f"options {r['dollars']:+,.0f} $, SPY {r['spy_points']:+.2f} points")
     print(f"Written to {out}; open the Trend line sim page to replay any day.")
     return 0
 
@@ -431,6 +436,7 @@ def main(argv: list[str] | None = None) -> int:
     tl = sub.add_parser("tl-sim", help="backtest the trend line strategy on SPY 1-minute candles with 0DTE option prices (read-only)")
     tl.add_argument("--days", type=int, default=40, help="past trading days (default 40)")
     tl.add_argument("--end", default="", help="the last day, YYYY-MM-DD (default: the last trading day before today)")
+    tl.add_argument("--tf", default="1m,5m,1h", help="candle sizes, comma-separated: 1m, 5m, 1h (default all three)")
     aud = sub.add_parser("audit", help="check today's signals: is each right, does a second source agree, what came next (read-only)")
     aud.add_argument("--live", action="store_true", help="keep checking, once a minute, and alert your phone about a wrong one")
     aud.add_argument("--no-alerts", action="store_true", help="with --live: don't alert your phone")

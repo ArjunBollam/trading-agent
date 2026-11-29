@@ -3,7 +3,7 @@
    exits. Paper only: nothing here, or in the server behind it, places an order. */
 
 const TL = {
-  summary: null, data: null, day: null, variant: "A2", k: 0, playing: false, timer: null, speed: 4, follow: true,
+  summary: null, data: null, day: null, variant: "A2", tf: "1m", k: 0, playing: false, timer: null, speed: 4, follow: true,
   chart: null, candles: null, kLine: null, dLine: null, prim: null, idx: new Map(), events: [], started: false, liveTimer: null,
 };
 const TL_COLORS = { support: "#26a69a", resistance: "#ef5350" };
@@ -23,8 +23,11 @@ class TlDrawing {
     const ts = this.chart.timeScale(), k = TL.k, tk = d.bars[k][0];
     const X = (L) => ts.logicalToCoordinate(L);
     const Y = (p) => this.series.priceToCoordinate(p);
-    const timeAt = (L) => (L <= k ? d.bars[Math.max(0, Math.round(L))][0] : tk + (L - k) * 60);
-    const lineAt = (ln, L) => ln.p1 + ln.slope * (timeAt(L) - ln.t1) / 60;
+    // a line's price at candle L, on the regular-hours clock the engine used (d.x: minutes; nights don't count)
+    const step = { "1m": 1, "5m": 5, "1h": 60 }[d.tf || "1m"];
+    const xAt = (L) => (L <= k ? d.x[Math.max(0, Math.round(L))] : d.x[k] + (L - k) * step);
+    const lineAt = (ln, L) => (d.x && ln.i1 != null ? ln.p1 + ln.slope * (xAt(L) - d.x[ln.i1])
+      : ln.p1 + ln.slope * ((L <= k ? d.bars[Math.max(0, Math.round(L))][0] : tk + (L - k) * 60) - ln.t1) / 60);
     target.useMediaCoordinateSpace(({ context: ctx }) => {
       ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
       // trade boxes: the target above (green) and the stop below (red) for a call, mirrored for a put
@@ -114,7 +117,7 @@ async function tlInit() {
     grid: { vertLines: { color: "#1a2029" }, horzLines: { color: "#1a2029" } },
     rightPriceScale: { borderColor: "#232a36", minimumWidth: 70 },
     timeScale: { borderColor: "#232a36", timeVisible: true, secondsVisible: false, rightOffset: 8,
-      tickMarkFormatter: (t) => tlHM(t) },
+      tickMarkFormatter: (t, type) => (type <= 2 ? new Date(t * 1000).toLocaleDateString("en-US", { timeZone: ET, month: "short", day: "numeric" }) : tlHM(t)) },
     localization: { timeFormatter: (t) => tlHM(t) },
     crosshair: { mode: 0 },
   });
@@ -136,9 +139,15 @@ async function tlInit() {
   await tlLoadDay($("#tl-day").value);
 }
 
+// the backtest of the chosen candle size (1m is also the summary's top level, from before there were others)
+function tlPart() {
+  const s = TL.summary;
+  return s?.tfs?.[TL.tf] || (TL.tf === "1m" && s?.ready && s.variants ? s : null);
+}
+
 function tlFillDays() {
   const sel = $("#tl-day"), was = sel.value;
-  const days = (TL.summary?.days || []).slice().reverse();
+  const days = (tlPart()?.days || []).slice().reverse();
   const today = new Date().toLocaleDateString("en-CA", { timeZone: ET });
   const opts = [`<option value="live">Today, live${days[0]?.date === today ? "" : ` (${today})`}</option>`];
   for (const d of days) {
@@ -151,13 +160,14 @@ function tlFillDays() {
 }
 
 function tlSummary() {
-  const s = TL.summary;
+  const s = tlPart();
   const el = $("#tl-summary");
-  if (!s?.ready) {
-    el.innerHTML = `<p class="muted">No backtest yet. Run <b>Trend line backtest</b> on the Paper bot tab (or <code>paperbot tl-sim</code>): about a minute.</p>`;
+  if (!s) {
+    el.innerHTML = `<p class="muted">No backtest on ${esc(TL.tf)} candles yet. Run <b>Trend line backtest</b> on the Paper bot tab (or <code>paperbot tl-sim</code>): a few minutes.</p>`;
     return;
   }
-  el.innerHTML = `<div class="muted small">${esc(s.from)} to ${esc(s.to)}, SPY 1-minute candles, 1 contract per trade, 0DTE at the strike nearest the entry</div>
+  const size = { "1m": "1-minute", "5m": "5-minute", "1h": "1-hour" }[TL.tf];
+  el.innerHTML = `<div class="muted small">${esc(s.from)} to ${esc(s.to)}, SPY ${size} candles, 1 contract per trade, 0DTE at the strike nearest the entry</div>
     <table class="grid tl-sum"><tr><th>Strategy</th><th>Trades</th><th>Win rate</th><th>Options</th><th>SPY</th></tr>` +
     Object.entries(s.variants).map(([v, r]) => `<tr class="${v === TL.variant ? "on" : ""}" data-v="${v}" title="Wins are trades whose option closed above its entry. ${r.targets} hit the target, ${r.stops} the stop, ${r.timeouts} closed at the end of the day. Average win ${money(r.avg_win)}, average loss ${money(r.avg_loss)}, worst drawdown ${money(r.max_drawdown)}.${r.priced < r.trades ? ` ${r.trades - r.priced} trade(s) had no option price (a gap in the option data) and aren't counted in the dollars or win rate.` : ""}">
       <td>${esc(r.name)}</td><td>${r.trades}</td><td>${r.win_rate == null ? "–" : r.win_rate + "%"}</td>
@@ -172,9 +182,11 @@ async function tlLoadDay(day) {
   TL.day = day;
   $("#tl-note").textContent = "Loading…";
   let d;
+  const seq = (TL.seq = (TL.seq || 0) + 1); // only the newest request may draw: a slow older answer is dropped
   try {
-    d = day === "live" ? await api("/api/tlsim/live") : await api(`/api/tlsim/day?date=${encodeURIComponent(day)}`);
-  } catch (e) { $("#tl-note").textContent = e.message; return; }
+    d = day === "live" ? await api(`/api/tlsim/live?tf=${TL.tf}`) : await api(`/api/tlsim/day?date=${encodeURIComponent(day)}&tf=${TL.tf}`);
+  } catch (e) { if (seq === TL.seq) $("#tl-note").textContent = e.message; return; }
+  if (seq !== TL.seq) return;
   if (day === "live") {
     TL.liveTimer = setInterval(tlRefreshLive, 15000);
     if (!d.date || !d.bars?.length) {
@@ -190,8 +202,9 @@ async function tlLoadDay(day) {
 async function tlRefreshLive() {
   if (TL.day !== "live" || activeTab() !== "tlsim" || document.hidden) return;
   let d;
-  try { d = await api("/api/tlsim/live"); } catch { return; }
-  if (!d.bars?.length) return;
+  const seq = TL.seq;
+  try { d = await api(`/api/tlsim/live?tf=${TL.tf}`); } catch { return; }
+  if (!d.bars?.length || seq !== TL.seq || TL.day !== "live") return;
   const atEnd = !TL.data || TL.k >= TL.data.bars.length - 1;
   tlSetData(d, false, atEnd);
 }
@@ -203,14 +216,16 @@ function tlSetData(d, fresh, toEnd = false) {
   TL.events = tlEvents();
   const n = d.bars.length;
   $("#tl-scrub").max = Math.max(0, n - 1);
-  if (fresh) TL.k = d.live ? n - 1 : 0;
+  // a past day plays from its own first candle; the earlier ones (5m and 1h warm up on days before) are already shown
+  const first = d.bars.findIndex((b) => new Date(b[0] * 1000).toLocaleDateString("en-CA", { timeZone: ET }) === d.date);
+  if (fresh) TL.k = d.live ? n - 1 : Math.max(0, first);
   else if (toEnd) TL.k = n - 1;
   else TL.k = Math.min(n - 1, TL.idx.get(keepT) ?? TL.k);
   $("#tl-note").textContent = d.live
     ? `Live: today's candles to ${tlHM(d.bars[n - 1][0])} ET. Trades are taken as each candle closes and priced on the option's quote then (bought at the ask, sold at the bid). Paper only, no orders.`
     : `${d.date}: ${n} candles. Press Play, or step with ← and →.`;
   tlDayTrades();
-  tlRender(true);
+  tlRender(fresh); // a live refresh keeps your zoom; a new day starts at the default
 }
 
 function tlClear() {
@@ -288,7 +303,14 @@ function tlRender(rescale = false) {
   }
   marks.sort((a, b) => a.time - b.time);
   TL.candles.setMarkers(marks);
-  if (TL.follow || rescale) TL.chart.timeScale().setVisibleLogicalRange({ from: Math.max(-2, k - 110), to: Math.max(k + 10, 60) });
+  // keep your zoom: a new day starts at 120 candles wide; after that Follow only slides the view sideways, at the width
+  // you zoomed to, when the newest candle reaches its right edge (or jumps out of it)
+  const tsc = TL.chart.timeScale(), cur = tsc.getVisibleLogicalRange();
+  if (rescale || !cur) tsc.setVisibleLogicalRange({ from: Math.max(-2, k - 110), to: Math.max(k + 10, 60) });
+  else if (TL.follow && (k > cur.to - 3 || k < cur.from)) {
+    const w = cur.to - cur.from;
+    tsc.setVisibleLogicalRange({ from: k + 5 - w, to: k + 5 });
+  }
   TL.prim.update();
   const b = d.bars[k];
   $("#tl-clock").innerHTML = `<b>${tlHM(b[0])}</b> ET · candle ${k + 1} of ${d.bars.length} · O ${num(b[1])} H ${num(b[2])} L ${num(b[3])} C ${num(b[4])}` +
@@ -351,6 +373,7 @@ function tlSetVariant(v) {
 
 function tlWire() {
   $("#tl-variant").addEventListener("change", (e) => tlSetVariant(e.target.value));
+  $("#tl-tf").addEventListener("change", (e) => { TL.tf = e.target.value; tlFillDays(); tlSummary(); tlLoadDay($("#tl-day").value); });
   $("#tl-day").addEventListener("change", (e) => tlLoadDay(e.target.value));
   $("#tl-play").addEventListener("click", () => (TL.playing ? tlPause() : tlPlay()));
   $("#tl-back").addEventListener("click", () => { tlPause(); tlGo(TL.k - 1); });
@@ -360,7 +383,7 @@ function tlWire() {
   $("#tl-prev").addEventListener("click", () => { tlPause(); tlJumpTrade(-1); });
   $("#tl-next").addEventListener("click", () => { tlPause(); tlJumpTrade(1); });
   $("#tl-speed").addEventListener("change", (e) => { TL.speed = Number(e.target.value); if (TL.playing) tlPlay(); });
-  $("#tl-follow").addEventListener("change", (e) => { TL.follow = e.target.checked; tlRender(true); });
+  $("#tl-follow").addEventListener("change", (e) => { TL.follow = e.target.checked; tlRender(); });
   $("#tl-scrub").addEventListener("input", (e) => { tlPause(); tlGo(Number(e.target.value)); });
   // the buttons don't keep the keyboard's focus, so Space after a click plays or pauses once, not twice
   $(".tl-player").addEventListener("mousedown", (e) => e.preventDefault());

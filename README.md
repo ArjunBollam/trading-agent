@@ -67,7 +67,7 @@ the order-flow panel underneath: every candle's delta (bars) and the session's c
 - **Any LLM, with automatic fallback.** Claude, Grok, Groq, Gemini or OpenRouter. When one model
   hits its rate limit or daily token budget, the next one answers.
 - **Built to be trusted.** Kill switches, a daily loss limit, runaway-order protection, a journal
-  of every decision, order and fill, and 547 tests that run against a fake broker and scripted AI
+  of every decision, order and fill, and 553 tests that run against a fake broker and scripted AI
   replies.
 
 **Tech:** Python 3.13 · LangGraph · Anthropic and OpenAI-compatible APIs · Alpaca API ·
@@ -710,6 +710,10 @@ still holding; the stop goes just past the opposing line.
   lines (ids `auto1m-…`), so they show on the chart, can carry alerts, and the position guard counts them. A keeper
   line you move or delete is left alone, and no other line is started from its first point. The page sends what it
   last loaded with each save, so a copy up to 10 seconds old doesn't undo the keeper's newest lines.
+  The same keeper also runs on **1-hour and 4-hour candles** (extended hours, nights not counted), as each such candle
+  closes: lengths scale with the candle (a leg of at most 45 candles, points at least 8 apart), ids `auto1h-…` and
+  `auto4h-…`, names like "1h up line from Nov 20 15:00". They show on every chart of their symbol up to 15× their
+  interval, and the position guard counts them like any line.
 - **Risk**: shares or option contracts from your account size, risk % (1% to start), entry and stop; the stop starts just
   past the nearest line on the other side of price. Arithmetic only.
 - **Positions**: your Robinhood holdings (from the scanner) on that symbol's chart, at their average cost, and options at
@@ -779,11 +783,26 @@ tested on SPY's 1-minute candles with 0DTE options, and replayed like a video on
   | C, break and retest (Charts tab lines) | 401 | 27% | −$618 | +2.58 |
   | Tori Trades (auto lines) | 245 | 19% | −$959 | −3.21 |
 
+  The same 40 days on **5-minute** and **1-hour** candles (the 1m / 5m / 1h switch on the page; the days before warm
+  up the lines and indicators, trades are on the day itself, priced on the option's candles of the same size):
+
+  | Strategy | 5m: trades, win rate, options | 1h: trades, win rate, options |
+  |---|---|---|
+  | A, bounce, 1:1 | 22, 45%, −$130 | 1, 0%, −$16 |
+  | A, bounce, 2:1 | 20, 40%, +$104 | 1, 0%, −$16 |
+  | B, breakout, 2:1 | 36, 28%, −$226 | 2, 50%, +$30 |
+  | C, break and retest | 64, 36%, +$662 | 0 |
+  | Tori Trades | 54, 28%, +$979 | 4, 50%, +$142 |
+
+  On 5-minute candles the break and retest strategies make money where on 1-minute ones they lose: the bigger candles
+  filter out the one-minute fake retests. On 1-hour candles a swing point needs 11 hours to confirm, so there are
+  almost no trades.
+
   Forty days is a small sample. A win rate under 50% can still make money when wins are bigger than losses (2:1). C and
   Tori Trades win big when a trend runs (best +$521) but most trades are small losses: the retest often comes a minute
   after the break, the stop sits a few cents away (median 9 cents), and the option's spread and decay take the rest. An
   independent check walked every one of the 1,086 trades through the raw candles and option prices, and none differed.
-- **The player:** pick a strategy and a day, then Play, Pause, step a candle back or forward (← →, Shift for 10), jump to
+- **The player:** pick a strategy, a candle size (1m, 5m, 1h) and a day, then Play, Pause, step a candle back or forward (← →, Shift for 10), jump to
   the previous or next trade, drag the slider, or change the speed (1× to 30× candles a second). Lines draw themselves
   as they were known at each candle, with their touches. You see BUY call and BUY put arrows, the stop and target boxes,
   and the exits with the option's dollars. The caption says why each thing happened, and the side panel has the

@@ -490,7 +490,9 @@ function ctBuild(v) {
   // the panes follow the price chart's scrolling and zoom, and its crosshair
   let syncing = false;
   const follow = (from) => (r) => {
-    if (syncing || !r) return;
+    // right after a reload a pane's new data resets its own view to the newest candles: it mustn't drag the price
+    // chart there (that undid scrolling back in time, every few seconds); the price chart leads, the panes follow it
+    if (syncing || !r || (from !== v.chart && Date.now() < (v.holdSync || 0))) return;
     syncing = true;
     for (const c of [v.chart, ...[...v.panes.values()].map((p) => p.chart)]) if (c !== from) c.timeScale().setVisibleLogicalRange(r);
     syncing = false;
@@ -579,11 +581,18 @@ function ctFill(v, keepView) {
   for (const pane of v.panes.values()) pane.chart.applyOptions({ timeScale: { rightOffset: 8 } });
   ctPaintOverlays(v);
   v.profiles.update();
+  v.holdSync = Date.now() + 1500;
   if (range) v.chart.timeScale().setVisibleLogicalRange(range);
   else if (bars.length) {
     const show = Math.min(bars.length, CT.layout > 4 ? 80 : 160);
     v.chart.timeScale().setVisibleLogicalRange({ from: bars.length - show, to: bars.length + 6 });
   }
+  const lead = () => { // the panes take the price chart's view, now and once their redraw has settled
+    const r = v.chart?.timeScale().getVisibleLogicalRange();
+    if (r) for (const pane of v.panes.values()) pane.chart.timeScale().setVisibleLogicalRange(r);
+  };
+  lead();
+  requestAnimationFrame(lead);
   ctdFetch(p.symbol);
   ctdPositions(v);
   v.draw.update();
@@ -1542,7 +1551,7 @@ async function ctdFetch(sym) {
 // server can tell a keeper line you moved or deleted from one this page just hadn't caught up with yet
 function ctdSeenAuto(sym, lines) {
   CT.autoSeen ||= {};
-  CT.autoSeen[sym] = Object.fromEntries((lines || []).filter((d) => String(d.id).startsWith("auto1m-")).map((d) => [d.id, { ...d }]));
+  CT.autoSeen[sym] = Object.fromEntries((lines || []).filter((d) => /^auto\d+[mh]-/.test(String(d.id))).map((d) => [d.id, { ...d }]));
 }
 
 function ctdSave(sym) {

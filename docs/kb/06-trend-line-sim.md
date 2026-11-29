@@ -62,6 +62,30 @@ Asked for so the Charts tab's own method could be measured in dollars. Both use 
 - Page: the C and Tori Trades entries in the strategy dropdown draw their own lines and Break/Retest marks, and the
   trailing stop as a red step line ("stop X (trails)").
 
+## Candle sizes (1m, 5m, 1h; since 2026-11-29)
+
+`TFS = {"1m": (1, 0), "5m": (5, 2), "1h": (60, 15)}`: minutes per candle and earlier sessions to warm up on. The day's
+1-minute candles plus the warm-up sessions' are resampled from 9:30 (`to_step`); `run_day(bars, p, close, step)` runs on
+them, trades only on the last day, entries on candles **closing** 9:45-15:30. Positions on the chart are on the
+regular-hours clock (`rth_minutes`, `day_json["x"]`, line `i1` + per-minute `slope`) so lines across nights keep their
+slope; C and Tori Trades use clock `rth` and the keeper's `step`. Options are priced on the option's candles of the same
+size (`chains_to_step`). Files: `days/<date>.json` (1m), `days/<date>-5m.json`, `-1h.json`; `summary.json["tfs"][tf]`
+(top level = 1m); live: `live-<date>[-tf].json`; API `?tf=`. The page has a 1m/5m/1h selector; a past day plays from its
+own first candle with the warm-up days visible to the left.
+
+| 40 days | 5m trades, win, options | 1h |
+|---|---|---|
+| A1 | 22, 45%, −$130 | 1, −$16 |
+| A2 | 20, 40%, +$104 | 1, −$16 |
+| B2 | 36, 28%, −$226 | 2, +$30 |
+| C | 64, 36%, **+$662** | 0 |
+| T | 54, 28%, **+$979** | 4, +$142 |
+
+The independent audit checked all 5m and 1h trades too (candles re-aggregated from raw minutes, line positions on the
+trading clock): no differences. Page fixes the same day: playing no longer resets your zoom (Follow only slides the
+view at your width), a live refresh and the Follow box keep the zoom, and a slow older request can't overwrite a newer
+one (`TL.seq`).
+
 ## Option pricing
 
 1 contract, 0DTE, strike = nearest dollar to the entry (the next strike if that one has no price), call for buy,

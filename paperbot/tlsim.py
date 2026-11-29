@@ -61,6 +61,21 @@ class Params:
     flat_at: time = time(15, 55)
 
 
+TF_LABEL = {1: "1m", 5: "5m", 60: "1h"}
+TFS = {"1m": (1, 0), "5m": (5, 2), "1h": (60, 15)}  # the sim's candle sizes: minutes, and earlier sessions to warm up on
+
+
+def rth_minutes(bars: list[Bar]) -> list[float]:
+    """Each candle's place on the regular-hours clock, in minutes from the first: 9:30-16:00 counts, nights, weekends
+    and holidays don't, so a line through two candles a day apart keeps the slope the chart gives it."""
+    from .trendlines import market_clock
+
+    if not bars:
+        return []
+    c0 = market_clock(bars[0].t, "rth")
+    return [(market_clock(b.t, "rth") - c0) / 60 for b in bars]
+
+
 # ---------- indicators ----------
 
 def _sma(xs: list[float | None], n: int) -> list[float | None]:
@@ -126,6 +141,7 @@ class LineRec:
     end: int | None = None
     why: str | None = None  # "broken" | "replaced" | "expired"
     text: str = ""
+    i1: int = 0  # the first point's candle (the page draws a line from it, on the regular-hours clock `x`)
 
 
 @dataclass
@@ -197,14 +213,15 @@ def session_times(close: time | None, p: Params) -> tuple[time, time]:
     return min(p.last_entry, (c - timedelta(minutes=30)).time()), (c - timedelta(minutes=5)).time()
 
 
-def run_day(bars: list[Bar], p: Params = Params(), close: time | None = None) -> DayResult:
+def run_day(bars: list[Bar], p: Params = Params(), close: time | None = None, step: int = 1) -> DayResult:
     """The lines, signals and trades of one regular session, from its 1-minute candles (9:30 onward, oldest first)."""
     n = len(bars)
     last_entry, flat_at = session_times(close, p)
     kk, dd = stochastic(bars, *p.stoch)
     atr = true_ranges(bars, p.atr)
     zone = [p.zone_atr * a for a in atr]
-    x = [(b.t - bars[0].t).total_seconds() / 60 for b in bars] if bars else []
+    x = rth_minutes(bars)  # regular-hours minutes: candle to candle, nights and weekends don't count
+    day = bars[-1].t.date() if bars else None  # trades are taken on the last day only; earlier days warm up the lines
     ts = [int(b.t.timestamp()) for b in bars]
     swings: dict[str, list[int]] = {"support": [], "resistance": []}
     cands: dict[str, list[Cand]] = {"support": [], "resistance": []}
@@ -233,7 +250,7 @@ def run_day(bars: list[Bar], p: Params = Params(), close: time | None = None) ->
             if c.valid and c.a <= s and s not in c.touches and touches(c, s, i):
                 c.touches.append(s)
         for a in swings[side]:
-            if x[s] - x[a] > p.lookback:
+            if s - a > p.lookback:
                 continue
             for basis in ("wick", "body"):
                 pa, pb = _swing_price(bars[a], side, basis), _swing_price(bars[s], side, basis)
@@ -247,7 +264,7 @@ def run_day(bars: list[Bar], p: Params = Params(), close: time | None = None) ->
         swings[side].append(s)
 
     def best(side: str, i: int) -> Cand | None:
-        live = [c for c in cands[side] if c.valid and x[i] - c.xa <= p.lookback]
+        live = [c for c in cands[side] if c.valid and i - c.a <= p.lookback]
         return max(live, key=lambda c: (len(c.touches), c.b, -c.a)) if live else None
 
     def describe(c: Cand) -> str:
@@ -257,7 +274,8 @@ def run_day(bars: list[Bar], p: Params = Params(), close: time | None = None) ->
 
     def signal_at(i: int) -> Signal | None:
         b = bars[i]
-        if not (p.first_entry <= (b.t + timedelta(minutes=1)).time() <= last_entry) or kk[i] is None or kk[i - 1] is None:
+        if (b.t.date() != day or not (p.first_entry <= (b.t + timedelta(minutes=step)).time() <= last_entry)
+                or kk[i] is None or kk[i - 1] is None):
             return None
         sup, res = cur["support"], cur["resistance"]
         # Strategy A: the bounce, at a line drawn before the touch
@@ -345,18 +363,19 @@ def run_day(bars: list[Bar], p: Params = Params(), close: time | None = None) ->
             if pick and cur[side] is None:
                 rec = LineRec(len(lines) + 1, side, pick.basis, ts[pick.a], round(pick.pa, 4), ts[pick.b],
                               round(pick.at(x[pick.b]), 4), round(pick.slope, 6),
-                              [[ts[q], ts[i]] for q in sorted(pick.touches)], ts[i], text=describe(pick))
+                              [[ts[q], ts[i]] for q in sorted(pick.touches)], ts[i], text=describe(pick), i1=pick.a)
                 lines.append(rec)
                 rec_index[rec.id] = i
                 cur[side] = (pick, rec)
-    trades = {v: simulate(bars, signals, kind, r, flat_at, v) for v, (kind, r) in VARIANTS.items() if kind in ("A", "B")}
-    klines, kmarks, csignals, trades["C"] = run_c(bars, p, last_entry, flat_at)
-    alines, amarks, tsignals, trades["T"] = run_c(bars, p, last_entry, flat_at, "auto", "T")
+    trades = {v: simulate(bars, signals, kind, r, flat_at, v, step) for v, (kind, r) in VARIANTS.items() if kind in ("A", "B")}
+    klines, kmarks, csignals, trades["C"] = run_c(bars, p, last_entry, flat_at, step=step)
+    alines, amarks, tsignals, trades["T"] = run_c(bars, p, last_entry, flat_at, "auto", "T", step)
     signals = sorted(signals + csignals + tsignals, key=lambda s: (s.i, s.kind))
     return DayResult(bars, kk, dd, lines, signals, trades, p.first_entry, last_entry, flat_at, klines, kmarks, alines, amarks)
 
 
-def exit_of(bars: list[Bar], start: int, side: str, stop: float, target: float, flat_at: time) -> tuple[int, float, str] | None:
+def exit_of(bars: list[Bar], start: int, side: str, stop: float, target: float, flat_at: time, step: int = 1
+            ) -> tuple[int, float, str] | None:
     """Where a trade entered at the close of candle `start - 1` ends: at its stop or target, or at the close of the
     candle that ends at `flat_at`. A stop and a target touched in one candle count as the stop; past the open, at the
     open. None while it's still open (live)."""
@@ -372,12 +391,13 @@ def exit_of(bars: list[Bar], start: int, side: str, stop: float, target: float, 
                 return j, max(stop, b.o), "stop"
             if b.l <= target:
                 return j, min(target, b.o), "target"
-        if (b.t + timedelta(minutes=1)).time() >= flat_at:
+        if (b.t + timedelta(minutes=step)).time() >= flat_at or b.t.date() != bars[start - 1].t.date():
             return j, b.c, "time"
     return None
 
 
-def simulate(bars: list[Bar], signals: list[Signal], kind: str, reward: float, flat_at: time, variant: str) -> list[Trade]:
+def simulate(bars: list[Bar], signals: list[Signal], kind: str, reward: float, flat_at: time, variant: str,
+             step: int = 1) -> list[Trade]:
     """One trade at a time: each signal of this kind while flat opens one, at the signal candle's close."""
     out: list[Trade] = []
     free_from = 0
@@ -387,7 +407,7 @@ def simulate(bars: list[Bar], signals: list[Signal], kind: str, reward: float, f
         risk = abs(s.entry - s.stop)
         target = round(s.entry + reward * risk if s.side == "long" else s.entry - reward * risk, 2)  # the price shown is the one used
         t = Trade(variant, kind, s.side, s.i, s.t, s.entry, s.stop, target, round(risk, 2), s.line, s.text)
-        done = exit_of(bars, s.i + 1, s.side, s.stop, target, flat_at)
+        done = exit_of(bars, s.i + 1, s.side, s.stop, target, flat_at, step)
         if done:
             j, px, why = done
             t.exit_i, t.exit_t, t.exit, t.why = j, int(bars[j].t.timestamp()), round(px, 2), why
@@ -401,8 +421,8 @@ def simulate(bars: list[Bar], signals: list[Signal], kind: str, reward: float, f
 
 # ---------- Strategy C: the Charts tab's break and retest ----------
 
-def run_c(bars: list[Bar], p: Params, last_entry: time, flat_at: time, source: str = "keeper", kind: str = "C"
-          ) -> tuple[list[dict], list[dict], list[Signal], list[Trade]]:
+def run_c(bars: list[Bar], p: Params, last_entry: time, flat_at: time, source: str = "keeper", kind: str = "C",
+          step: int = 1) -> tuple[list[dict], list[dict], list[Signal], list[Trade]]:
     """The method the Charts tab supports, from the YouTube video "Give Me 33 Minutes and You'll Never Place a Dumb
     Trade Again", on the Charts tab's own code:
     - lines: the 1-minute line keeper's (linekeeper.current_lines, with its keep / redraw / used-first-point rules),
@@ -424,6 +444,9 @@ def run_c(bars: list[Bar], p: Params, last_entry: time, flat_at: time, source: s
 
     n = len(bars)
     ts = [int(b.t.timestamp()) for b in bars]
+    idx = {t: k for k, t in enumerate(ts)}
+    x = rth_minutes(bars)
+    day = bars[-1].t.date() if bars else None
     kept: list[dict] = []  # the keeper's lines now, oldest first: {"d": drawing, "side": down|up, "rec": records index}
     recs: list[dict] = []
     marks: list[dict] = []
@@ -442,7 +465,8 @@ def run_c(bars: list[Bar], p: Params, last_entry: time, flat_at: time, source: s
         d = k["d"]
         recs.append({"id": len(recs) + 1, "key": d["id"], "side": side_name(k["side"]), "basis": "wick",
                      "t1": d["t1"], "p1": d["p1"], "t2": d["t2"], "p2": d["p2"],
-                     "slope": round((d["p2"] - d["p1"]) / max(1, (d["t2"] - d["t1"]) / 60), 6),
+                     "i1": idx.get(d["t1"]), "i2": idx.get(d["t2"]),
+                     "slope": round((d["p2"] - d["p1"]) / max(1e-9, x[idx[d["t2"]]] - x[idx[d["t1"]]]), 6),
                      "touches": [[d["t1"], ts[i]], [d["t2"], ts[i]]], "born": ts[i], "end": None, "why": None,
                      "text": d["name"], "label": d["name"].split(" (")[-1].rstrip(")")})
         k["rec"] = len(recs) - 1
@@ -476,7 +500,7 @@ def run_c(bars: list[Bar], p: Params, last_entry: time, flat_at: time, source: s
             why = None
             if level is not None and ((b.c < level) if long else (b.c > level)):
                 why = "line"
-            elif (b.t + timedelta(minutes=1)).time() >= flat_at:
+            elif (b.t + timedelta(minutes=step)).time() >= flat_at:
                 why = "time"
             if why:
                 t.exit_i, t.exit_t, t.exit, t.why = i, ts[i], round(b.c, 2), why
@@ -504,7 +528,8 @@ def run_c(bars: list[Bar], p: Params, last_entry: time, flat_at: time, source: s
             sig = Signal(i, ts[i], kind, "long" if long else "short", b.c, round(s.line, 2), recs[k["rec"]]["id"],
                          f"Break and retest on the {k['d']['name']}: {s.text}")
             signals.append(sig)
-            if open_ is None and exited != i and p.first_entry <= (b.t + timedelta(minutes=1)).time() <= last_entry:
+            if (open_ is None and exited != i and b.t.date() == day
+                    and p.first_entry <= (b.t + timedelta(minutes=step)).time() <= last_entry):
                 t = Trade(kind, kind, sig.side, i, ts[i], b.c, round(s.line, 2), None, round(abs(b.c - s.line), 2),
                           sig.line, sig.text, trail=[[ts[i], round(s.line, 2)]])
                 trades.append(t)
@@ -514,12 +539,12 @@ def run_c(bars: list[Bar], p: Params, last_entry: time, flat_at: time, source: s
             if found != auto_seen[0]:
                 auto_seen[0] = found
                 lo = max(0, i + 1 - AUTO_WINDOW)
-                got = auto_lines(bars[lo:i + 1], "ext", 3, 3, 0.15, 3)
+                got = auto_lines(bars[lo:i + 1], "rth", 3, 3, 0.15, 3)
                 fresh = {}
                 for a in got:
                     side = "down" if a.side == "resistance" else "up"
                     d = {"id": f"auto-{side[0]}{ts[lo + a.i1]:x}-{ts[lo + a.i2]:x}", "kind": "trend", "t1": ts[lo + a.i1],
-                         "p1": round(a.p1, 2), "t2": ts[lo + a.i2], "p2": round(a.p2, 2), "clock": "ext", "extend": True,
+                         "p1": round(a.p1, 2), "t2": ts[lo + a.i2], "p2": round(a.p2, 2), "clock": "rth", "extend": True,
                          "name": f"auto {'resistance' if side == 'down' else 'support'} line from "
                                  f"{bars[lo + a.i1].t:%H:%M} ({a.touches} touches)"}
                     fresh[d["id"]] = (d, side)
@@ -538,12 +563,12 @@ def run_c(bars: list[Bar], p: Params, last_entry: time, flat_at: time, source: s
         for k in kept:
             if int(k["d"]["t1"]) not in used[k["side"]] and _closed_through(k["d"], k["side"], now_bars, ET):
                 used[k["side"]].add(int(k["d"]["t1"]))
-        fits = current_lines(now_bars, used)
+        fits = current_lines(now_bars, used, step, "rth")
         for side in ("down", "up"):
             fit = fits.get(side)
             if fit is None:
                 continue
-            fresh = _drawing(fit, "", ET)
+            fresh = _drawing(fit, "", ET, TF_LABEL.get(step, f"{step}m"), "rth")
             ours = [k for k in kept if k["side"] == side]
             active = ours[-1] if ours else None
             coords = lambda d: [int(d["t1"]), round(float(d["p1"]), 2), int(d["t2"]), round(float(d["p2"]), 2)]  # noqa: E731
@@ -555,7 +580,7 @@ def run_c(bars: list[Bar], p: Params, last_entry: time, flat_at: time, source: s
                 continue
             if active and coords(active["d"]) == coords(fresh):
                 continue
-            did = line_id(side, fresh["t1"], fresh["t2"])
+            did = line_id(side, fresh["t1"], fresh["t2"], TF_LABEL.get(step, f"{step}m"))
             if any(k["d"]["id"] == did for k in kept):
                 continue
             for k in ours:  # one never broken has no break on the chart to keep: the new line replaces it
@@ -639,11 +664,12 @@ def wanted_options(day: date, trades: list[Trade]) -> set[str]:
 
 # ---------- the page's view of a day ----------
 
-def day_json(day: date, res: DayResult, live: bool = False) -> dict:
+def day_json(day: date, res: DayResult, live: bool = False, tf: str = "1m") -> dict:
     return {
         "date": day.isoformat(), "live": live, "source": SOURCE, "names": NAMES,
         "rules": {"first_entry": f"{res.first_entry:%H:%M}", "last_entry": f"{res.last_entry:%H:%M}", "flat_at": f"{res.flat_at:%H:%M}"},
         "bars": [[int(b.t.timestamp()), b.o, b.h, b.l, b.c, b.v] for b in res.bars],
+        "x": [round(v, 2) for v in rth_minutes(res.bars)], "tf": tf,
         "stoch": [[None if v is None else round(v, 1), None if w is None else round(w, 1)] for v, w in zip(res.k, res.d)],
         "lines": [asdict(x) for x in res.lines],
         "signals": [asdict(s) for s in res.signals],
@@ -744,31 +770,70 @@ class Data:
         return {s: have.get(s, []) for s in symbols}
 
 
-def backtest(data: Data, days: list[tuple[date, time]], out: Path, p: Params = Params(), say=print) -> dict:
-    """Every day: the lines, signals and trades, each trade priced on its 0DTE option. Writes out/days/<date>.json and
-    out/summary.json; returns the summary."""
+def to_step(bars: list[Bar], step: int) -> list[Bar]:
+    """1-minute regular-hours candles as `step`-minute ones, each day counted from 9:30 (as the chart lines them up)."""
+    if step == 1:
+        return bars
+    from .charting import resample_minutes
+
+    return resample_minutes(bars, step, False)
+
+
+def chains_to_step(chains: dict[str, list[list]], step: int) -> dict[str, list[list]]:
+    """The option candles at the same size as SPY's, so a trade's price is the option's on the same candle."""
+    if step == 1:
+        return chains
+    out = {}
+    for sym, rows in chains.items():
+        bars = [Bar(datetime.fromtimestamp(r[0], ET), r[1], r[2], r[3], r[4], r[5]) for r in rows]
+        out[sym] = [[int(b.t.timestamp()), b.o, b.h, b.l, b.c, b.v] for b in to_step(bars, step)]
+    return out
+
+
+def day_file(day: date, tf: str) -> str:
+    return f"{day.isoformat()}.json" if tf == "1m" else f"{day.isoformat()}-{tf}.json"
+
+
+def backtest(data: Data, days: list[tuple[date, time]], out: Path, p: Params = Params(), say=print, tf: str = "1m",
+             warm_days: list[tuple[date, time]] | None = None) -> dict:
+    """Every day of `days`: the lines, signals and trades on `tf` candles (1m, 5m or 1h), each trade priced on its 0DTE
+    option's candles of the same size. `warm_days`: the sessions before the first day, at least TFS[tf][1] of them, so
+    the lines and indicators are already there on the first candle; trades are taken on the day itself only. Writes
+    out/days/<date>[-tf].json and this timeframe's part of out/summary.json; returns that part."""
+    step, warm = TFS[tf]
     (out / "days").mkdir(parents=True, exist_ok=True)
+    every_day = (warm_days or []) + days
     done = []
-    for day, close in days:
-        bars = data.spy(day, close)
-        if len(bars) < 30:
-            say(f"{day}: no candles, skipped")
+    for n, (day, close) in enumerate(days):
+        k = len(warm_days or []) + n
+        span = every_day[max(0, k - warm):k + 1]
+        raw = [b for d_, c_ in span for b in data.spy(d_, c_)]
+        bars = to_step(raw, step)
+        if len([b for b in bars if b.t.date() == day]) < (30 if step == 1 else 3):
+            say(f"{day} {tf}: no candles, skipped")
             continue
-        res = run_day(bars, p, close)
+        res = run_day(bars, p, close, step)
         every = [t for ts in res.trades.values() for t in ts]
-        chains = data.chains(day, close, wanted_options(day, every)) if every else {}
+        chains = chains_to_step(data.chains(day, close, wanted_options(day, every)), step) if every else {}
         for t in every:
             price_trade(t, day, chains, bars[t.exit_i] if t.exit_i is not None else None)
-        d = day_json(day, res)
-        (out / "days" / f"{day.isoformat()}.json").write_text(json.dumps(d))
+        d = day_json(day, res, tf=tf)
+        (out / "days" / day_file(day, tf)).write_text(json.dumps(d))
         done.append(d)
-        say(f"{day}: " + ", ".join(f"{v} {len(res.trades[v])} trades {sum((t.option or {}).get('pnl') or 0 for t in res.trades[v]):+.0f}$"
-                                    for v in VARIANTS))
-    summary = summarize(done) | {"from": days[0][0].isoformat() if days else None, "to": days[-1][0].isoformat() if days else None,
-                                 "made": datetime.now(ET).isoformat(timespec="seconds"), "source": SOURCE,
-                                 "params": {k: (v.isoformat() if isinstance(v, time) else v) for k, v in asdict(p).items()}}
+        say(f"{day} {tf}: " + ", ".join(f"{v} {len(res.trades[v])} trades {sum((t.option or {}).get('pnl') or 0 for t in res.trades[v]):+.0f}$"
+                                         for v in VARIANTS))
+    part = summarize(done) | {"from": days[0][0].isoformat() if days else None, "to": days[-1][0].isoformat() if days else None,
+                              "made": datetime.now(ET).isoformat(timespec="seconds"), "source": SOURCE, "tf": tf,
+                              "params": {k: (v.isoformat() if isinstance(v, time) else v) for k, v in asdict(p).items()}}
+    try:
+        summary = json.loads((out / "summary.json").read_text())
+    except (OSError, ValueError):
+        summary = {}
+    summary.setdefault("tfs", {})[tf] = part
+    if tf == "1m":  # the top level stays the 1-minute backtest, as before
+        summary.update({k: v for k, v in part.items()})
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
-    return summary
+    return part
 
 
 # ---------- live (paper only: simulated fills on the latest option quote) ----------
@@ -782,7 +847,22 @@ def regular_bars(bars: list[Bar], day: date, close: time, now: datetime) -> list
             and b.t + timedelta(minutes=1) <= now]
 
 
-def live_step(folder: Path, bars: list[Bar], now: datetime, close: time | None, quote, p: Params = Params()) -> list[str]:
+def live_bars(minutes: list[Bar], close: time, now: datetime, tf: str) -> list[Bar]:
+    """For the live sim on `tf` candles: the regular-hours 1-minute candles of today and the warm-up sessions before it
+    (`minutes`: Market.minutes over enough sessions), as `tf` candles, the ones closed by `now` only. Empty before
+    today's first candle."""
+    step, warm = TFS[tf]
+    today = now.date()
+    days = sorted({b.t.date() for b in minutes if b.t.date() <= today})[-(warm + 1):]
+    if not days or days[-1] != today:
+        return []
+    rth = [b for b in minutes if b.t.date() in days and time(9, 30) <= b.t.time() < (close if b.t.date() == today else time(16))
+           and b.t + timedelta(minutes=1) <= now]
+    return [b for b in to_step(rth, step) if b.t + timedelta(minutes=step) <= now]
+
+
+def live_step(folder: Path, bars: list[Bar], now: datetime, close: time | None, quote, p: Params = Params(),
+              tf: str = "1m") -> list[str]:
     """One pass during the session: trades are opened and closed as they happen and kept in folder/live-<date>.json,
     each at the option's quote at that moment (`quote(symbol)` -> (bid, ask) or None): bought at the ask, sold at the
     bid. Nothing is ordered anywhere. Returns what happened, in words."""
@@ -790,14 +870,15 @@ def live_step(folder: Path, bars: list[Bar], now: datetime, close: time | None, 
         return []
     day = bars[-1].t.date()
     Path(folder).mkdir(parents=True, exist_ok=True)
-    path = Path(folder) / f"live-{day.isoformat()}.json"
+    path = Path(folder) / live_file(day, tf)
     said: list[str] = []
     with _live_lock:
         try:
             state = json.loads(path.read_text())
         except (OSError, ValueError):
             state = {"date": day.isoformat(), "trades": {v: [] for v in VARIANTS}}
-        res = run_day(bars, p, close)
+        step = TFS[tf][0]
+        res = run_day(bars, p, close, step)
         _, flat_at = session_times(close, p)
         last = len(bars) - 1
         for v, (kind, reward) in VARIANTS.items():
@@ -811,7 +892,7 @@ def live_step(folder: Path, bars: list[Bar], now: datetime, close: time | None, 
                     if sim:
                         open_["trail"] = sim.trail
                 else:
-                    done = exit_of(bars, start, open_["side"], open_["stop"], open_["target"], flat_at)
+                    done = exit_of(bars, start, open_["side"], open_["stop"], open_["target"], flat_at, step)
                 open_["checked"] = int(bars[last].t.timestamp())
                 if done:
                     j, px, why = done
@@ -849,17 +930,21 @@ def live_step(folder: Path, bars: list[Bar], now: datetime, close: time | None, 
     return said
 
 
-def live_view(folder: Path, bars: list[Bar], close: time | None, p: Params = Params()) -> dict:
+def live_file(day: date, tf: str) -> str:
+    return f"live-{day.isoformat()}.json" if tf == "1m" else f"live-{day.isoformat()}-{tf}.json"
+
+
+def live_view(folder: Path, bars: list[Bar], close: time | None, p: Params = Params(), tf: str = "1m") -> dict:
     """Today's chart for the page: the lines and signals from today's candles so far, and the trades as they were taken
     live (folder/live-<date>.json)."""
     if not bars:
         return {"date": None, "live": True, "bars": [], "lines": [], "signals": [], "trades": {v: [] for v in VARIANTS},
                 "stoch": [], "names": NAMES, "source": SOURCE}
     day = bars[-1].t.date()
-    res = run_day(bars, p, close)
-    out = day_json(day, res, live=True)
+    res = run_day(bars, p, close, TFS[tf][0])
+    out = day_json(day, res, live=True, tf=tf)
     try:
-        state = json.loads((Path(folder) / f"live-{day.isoformat()}.json").read_text())
+        state = json.loads((Path(folder) / live_file(day, tf)).read_text())
         out["trades"] = {v: state["trades"].get(v, []) for v in VARIANTS}
     except (OSError, ValueError):
         out["trades"] = {v: [] for v in VARIANTS}

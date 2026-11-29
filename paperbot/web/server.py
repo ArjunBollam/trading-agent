@@ -50,6 +50,7 @@ from ..scanner import market_hours, next_scan_start, scan_hours, session_at
 from ..studies import catalog as study_catalog
 from ..trendlines import TICKER as LINE_TICKER
 from ..guard import Guard
+from ..charting import resample_minutes
 from ..market import around_the_clock
 from .. import linekeeper
 from ..coach import Coach
@@ -546,11 +547,13 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
 
     async def tlsim_day(request: Request) -> Response:
         """One past day of the backtest: its candles, the lines as they were drawn, the signals and the trades."""
-        day = request.query_params.get("date", "")
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
-            return error("date must be YYYY-MM-DD")
+        from .. import tlsim
+
+        day, tf = request.query_params.get("date", ""), request.query_params.get("tf", "1m")
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or tf not in tlsim.TFS:
+            return error("date must be YYYY-MM-DD and tf one of 1m, 5m, 1h")
         try:
-            return JSONResponse(json.loads((cfg().log_dir / "tlsim" / "days" / f"{day}.json").read_text()))
+            return JSONResponse(json.loads((cfg().log_dir / "tlsim" / "days" / tlsim.day_file(date.fromisoformat(day), tf)).read_text()))
         except (OSError, ValueError):
             return error(f"no backtest for {day}: run it from the Paper bot tab (Trend line backtest)", 404)
 
@@ -560,16 +563,20 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
 
         c = cfg()
         now = datetime.now(c.schedule.tz)
-        hit = held_live.get("view")
+        tf = request.query_params.get("tf", "1m")
+        if tf not in tlsim.TFS:
+            return error("tf must be 1m, 5m or 1h")
+        hit = held_live.get(tf)
         if hit and (now - hit[0]).total_seconds() < 10:
             return JSONResponse(hit[1])
         close = await run_in_threadpool(today_close, now)
         if close is None:
-            return JSONResponse({"date": None, "live": True, "closed": True})
-        bars, _ = await run_in_threadpool(data(c).minutes, "SPY", 1)
-        view = tlsim.live_view(c.log_dir / "tlsim", tlsim.regular_bars(bars, now.date(), close.time(), now), close.time())
+            return JSONResponse({"date": None, "live": True, "closed": True, "tf": tf})
+        bars, _ = await run_in_threadpool(data(c).minutes, "SPY", tlsim.TFS[tf][1] + 1)
+        view = await run_in_threadpool(tlsim.live_view, c.log_dir / "tlsim", tlsim.live_bars(bars, close.time(), now, tf),
+                                       close.time(), tlsim.Params(), tf)
         view["close"] = f"{close:%H:%M}"
-        held_live["view"] = (now, view)
+        held_live[tf] = (now, view)
         return JSONResponse(view)
 
     async def studies_view(request: Request) -> Response:
@@ -733,6 +740,9 @@ def morning_reports(config_path: Path, run=subprocess.run, sleep=time.sleep, now
         sleep(30)
 
 
+HOURLY_SESSIONS = {"1h": 14, "4h": 30}  # sessions of 1-minute candles the 1h and 4h line keepers look at (~180 / 120 candles)
+
+
 def live_minutes(market, symbol: str, now: datetime) -> list:
     """The 1-minute candles the position guard, the line keeper and the AI read judge: the whole market's from 4:00 to
     20:00 on weekdays (as the Extended chart shows them) and, with Robinhood connected, its 24-hour market overnight
@@ -786,9 +796,11 @@ def tl_live(c: Config, now: datetime, held: dict = {}) -> None:  # noqa: B006 - 
         except Exception:
             return None
 
-    bars, _ = market_for(c).minutes("SPY", 1)
-    for said in tlsim.live_step(c.log_dir / "tlsim", tlsim.regular_bars(bars, now.date(), close.time(), now), now, close.time(), quote):
-        print(f"{now:%H:%M:%S} trend line sim: {said}", flush=True)
+    for tf, (_, warm) in tlsim.TFS.items():  # 1-minute, 5-minute and 1-hour candles, each its own paper trades
+        bars, _ = market_for(c).minutes("SPY", warm + 1)
+        for said in tlsim.live_step(c.log_dir / "tlsim", tlsim.live_bars(bars, close.time(), now, tf), now, close.time(), quote,
+                                    tlsim.Params(), tf):
+            print(f"{now:%H:%M:%S} trend line sim {tf}: {said}", flush=True)
 
 
 def alert_checks(config_path: Path, sleep=time.sleep) -> None:
@@ -826,6 +838,21 @@ def alert_checks(config_path: Path, sleep=time.sleep) -> None:
                             print(f"{now:%H:%M:%S} lines: {said}", flush=True)
                     except Exception as e:  # one symbol's candles failing doesn't stop the rest
                         print(f"line keeper {sym}: {e!r}", flush=True)
+                # the 1-hour and 4-hour keepers, as each such candle closes (extended hours, 4:00-20:00)
+                for tf in ("1h", "4h"):
+                    step = linekeeper.FRAMES[tf][0]
+                    slot = (now.hour * 60 + now.minute - 240) // step  # candles from 4:00
+                    if kept.get(tf) == (now.date(), slot) or not time_of(4, 1) <= now.time() <= time_of(20, 2):
+                        continue
+                    kept[tf] = (now.date(), slot)
+                    hk = linekeeper.LineKeeper(c.log_dir, tf)
+                    for sym in syms:
+                        try:
+                            got, _ = mk.minutes(sym, HOURLY_SESSIONS[tf])
+                            for said in hk.run(sym, resample_minutes(got, step, True), c.schedule.tz, now):
+                                print(f"{now:%H:%M:%S} lines: {said}", flush=True)
+                        except Exception as e:
+                            print(f"line keeper {tf} {sym}: {e!r}", flush=True)
             # the trend line strategy, live on SPY's 1-minute candles: paper trades only, priced on the latest quote
             if kept.get("tl") != minute and now.second >= 8 and now.weekday() < 5 and time_of(9, 31) <= now.time() <= time_of(16, 2):
                 kept["tl"] = minute

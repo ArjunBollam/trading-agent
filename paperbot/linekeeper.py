@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -29,7 +30,7 @@ from pathlib import Path
 from .features import Bar
 from .trendlines import Drawings, market_clock, swings
 
-PREFIX = "auto1m-"
+PREFIX = "auto1m-"  # the 1-minute keeper's ids; the hourly ones are "auto1h-", "auto4h-" (FRAMES)
 WINDOW = 180  # candles looked at: the last three hours of 1-minute candles
 SWING = 3  # candles each side of a swing point
 MIN_GAP = 8  # minutes at least between a line's two points
@@ -39,6 +40,16 @@ KEEP = 3  # lines kept on each side
 MAX_AGE = timedelta(hours=6)
 COLORS = {"down": "#e040fb", "up": "#00bcd4"}
 CLOCK = "24h"
+# the keeper's timeframes: label -> (candle minutes, clock). The 1-minute one runs every minute around the clock; the 1h
+# and 4h ones run as each such candle closes, on extended-hours candles (4:00-20:00), so their lines span days and
+# nights don't count. Lengths scale with the candle: a leg of at most 45 candles, points at least 8 candles apart,
+# lines dropped after 360 candles.
+FRAMES = {"1m": (1, "24h"), "1h": (60, "ext"), "4h": (240, "ext")}
+
+
+def is_keeper_id(did: str) -> bool:
+    """Whether a drawing is one of the keeper's: "auto1m-...", "auto1h-...", "auto4h-..."."""
+    return bool(re.match(r"auto\d+[mh]-", str(did)))
 
 lock = threading.Lock()  # the page saves drawings too: one read-modify-write at a time in this process
 
@@ -57,12 +68,13 @@ def _price(bar: Bar, side: str) -> float:
     return bar.h if side == "down" else bar.l
 
 
-def _at(t: datetime, a: Bar, pa: float, b: Bar, pb: float) -> float:
-    ca, cb, c = (market_clock(x, CLOCK) for x in (a.t, b.t, t))
+def _at(t: datetime, a: Bar, pa: float, b: Bar, pb: float, clock: str = CLOCK) -> float:
+    ca, cb, c = (market_clock(x, clock) for x in (a.t, b.t, t))
     return pa + (pb - pa) * (c - ca) / (cb - ca)
 
 
-def current_lines(bars: list[Bar], used: dict[str, set[int]] | None = None) -> dict[str, Fit]:
+def current_lines(bars: list[Bar], used: dict[str, set[int]] | None = None, step: int = 1, clock: str = CLOCK
+                  ) -> dict[str, Fit]:
     """The latest down line and up line on these 1-minute candles (settled ones only), if there's one each side, not
     starting from a point in `used` ({"down": {epoch seconds}, "up": ...}: first points of lines already broken)."""
     used = used or {}
@@ -83,13 +95,14 @@ def current_lines(bars: list[Bar], used: dict[str, set[int]] | None = None) -> d
                 if int(bars[i].t.timestamp()) in used.get(side, ()):
                     continue
                 pa = _price(bars[i], side)
-                if sign * (pa - pb) < tol or not timedelta(minutes=MIN_GAP) <= bars[j].t - bars[i].t <= LEG:
+                if sign * (pa - pb) < tol or not (MIN_GAP * step * 60 <= market_clock(bars[j].t, clock) - market_clock(bars[i].t, clock)
+                                                  <= LEG.total_seconds() * step):
                     continue  # it has to fall (rise, for support) by more than a touch's width, over 8 to 45 minutes
-                if any(sign * (bars[k].c - _at(bars[k].t, bars[i], pa, bars[j], pb)) > 0 for k in range(i + 1, j)):
+                if any(sign * (bars[k].c - _at(bars[k].t, bars[i], pa, bars[j], pb, clock)) > 0 for k in range(i + 1, j)):
                     continue  # a candle closed through it between its points
-                if any(sign * (bars[k].c - _at(bars[k].t, bars[i], pa, bars[j], pb)) > 0 for k in range(j + 1, len(bars))):
+                if any(sign * (bars[k].c - _at(bars[k].t, bars[i], pa, bars[j], pb, clock)) > 0 for k in range(j + 1, len(bars))):
                     continue  # already broken: too late to be a line to watch
-                touches = sum(1 for k in piv if i <= k <= j and abs(_price(bars[k], side) - _at(bars[k].t, bars[i], pa, bars[j], pb)) <= tol)
+                touches = sum(1 for k in piv if i <= k <= j and abs(_price(bars[k], side) - _at(bars[k].t, bars[i], pa, bars[j], pb, clock)) <= tol)
                 fit = Fit(side, bars[i], pa, bars[j], pb, touches)
                 break
             if fit:
@@ -98,24 +111,24 @@ def current_lines(bars: list[Bar], used: dict[str, set[int]] | None = None) -> d
     return out
 
 
-def _drawing(fit: Fit, did: str, tz) -> dict:
+def _drawing(fit: Fit, did: str, tz, tf: str = "1m", clock: str = CLOCK) -> dict:
     word = "down" if fit.side == "down" else "up"
+    when = f"{fit.a.t.astimezone(tz):%H:%M}" if tf == "1m" else f"{fit.a.t.astimezone(tz):%b %-d %H:%M}"
     return {"id": did, "kind": "trend", "t1": int(fit.a.t.timestamp()), "p1": round(fit.pa, 2),
-            "t2": int(fit.b.t.timestamp()), "p2": round(fit.pb, 2), "clock": CLOCK, "extend": True,
-            "name": f"1m {word} line from {fit.a.t.astimezone(tz):%H:%M} ({fit.touches} touches)", "color": COLORS[fit.side],
-            "tf": "1m"}
+            "t2": int(fit.b.t.timestamp()), "p2": round(fit.pb, 2), "clock": clock, "extend": True,
+            "name": f"{tf} {word} line from {when} ({fit.touches} touches)", "color": COLORS[fit.side], "tf": tf}
 
 
-def line_id(side: str, t1: int, t2: int) -> str:
+def line_id(side: str, t1: int, t2: int, tf: str = "1m") -> str:
     """"auto1m-d" or "auto1m-u", the first point's time and the minutes to the second, in hex: 20 characters, inside
     the 24 a saved line's id may have."""
-    return f"{PREFIX}{side[0]}{t1:x}-{max(0, (t2 - t1) // 60):x}"
+    return f"auto{tf}-{side[0]}{t1:x}-{max(0, (t2 - t1) // 60):x}"
 
 
 def _parse_id(did: str) -> tuple[str | None, int]:
     """The side and first point's time from a keeper line's id (line_id)."""
     try:
-        head = did[len(PREFIX):].split("-")[0]
+        head = did.split("-")[1]
         return {"d": "down", "u": "up"}[head[0]], int(head[1:], 16)
     except (KeyError, IndexError, ValueError):
         return None, 0
@@ -130,7 +143,7 @@ def _closed_through(d: dict, side: str, bars: list[Bar], tz) -> bool:
     a = Bar(datetime.fromtimestamp(d["t1"], tz), 0, 0, 0, 0, 0)
     b = Bar(datetime.fromtimestamp(d["t2"], tz), 0, 0, 0, 0, 0)
     sign = 1 if side == "down" else -1
-    return any(sign * (x.c - _at(x.t, a, d["p1"], b, d["p2"])) > 0 for x in bars if x.t > b.t)
+    return any(sign * (x.c - _at(x.t, a, d["p1"], b, d["p2"], d.get("clock", CLOCK))) > 0 for x in bars if x.t > b.t)
 
 
 def merge_page_save(current: list[dict], posted: list[dict], seen: dict | None) -> list[dict]:
@@ -140,12 +153,12 @@ def merge_page_save(current: list[dict], posted: list[dict], seen: dict | None) 
     (an older page) the page's list is taken as it is."""
     if seen is None:
         return posted
-    seen = {k: _coords(v) for k, v in seen.items() if isinstance(v, dict) and str(k).startswith(PREFIX)}
-    now = {d["id"]: d for d in current if str(d.get("id", "")).startswith(PREFIX)}
+    seen = {k: _coords(v) for k, v in seen.items() if isinstance(v, dict) and is_keeper_id(k)}
+    now = {d["id"]: d for d in current if is_keeper_id(d.get("id", ""))}
     out = []
     for d in posted:
         did = str(d.get("id", ""))
-        if not did.startswith(PREFIX):
+        if not is_keeper_id(did):
             out.append(d)
         elif did in seen and _coords(d) == seen[did]:  # untouched on the page: the keeper's newest, if it still has it
             if did in now:
@@ -160,9 +173,11 @@ def merge_page_save(current: list[dict], posted: list[dict], seen: dict | None) 
 class LineKeeper:
     """logs/linekeeper.json remembers which lines it drew (and where), so a line you moved or deleted is left alone."""
 
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, tf: str = "1m"):
         self.path = Path(folder) / "linekeeper.json"
         self.drawings = Drawings(Path(folder) / "drawings.json")
+        self.tf = tf
+        self.step, self.clock = FRAMES[tf]
 
     def load(self) -> dict:
         try:
@@ -177,13 +192,14 @@ class LineKeeper:
         os.replace(tmp, self.path)
 
     def run(self, symbol: str, bars: list[Bar], tz, now: datetime) -> list[str]:
-        """One pass on a symbol's 1-minute candles. Returns what changed, in words."""
-        bars = [b for b in bars if b.t + timedelta(minutes=1, seconds=20) <= now]  # settled closes only
+        """One pass on a symbol's candles of this keeper's timeframe. Returns what changed, in words."""
+        bars = [b for b in bars if b.t + timedelta(minutes=self.step, seconds=20) <= now]  # settled closes only
         said: list[str] = []
+        key = symbol if self.tf == "1m" else f"{symbol}|{self.tf}"  # each timeframe keeps its own state
         with lock:
             state = self.load()
-            mine: dict = state.setdefault(symbol, {}).setdefault("lines", {})  # id -> {"side", "at": coords we wrote}
-            gone: list = state[symbol].setdefault("gone", [])  # ids of lines you deleted or moved
+            mine: dict = state.setdefault(key, {}).setdefault("lines", {})  # id -> {"side", "at": coords we wrote}
+            gone: list = state[key].setdefault("gone", [])  # ids of lines you deleted or moved
             drawn = self.drawings.get(symbol)
             by_id = {d["id"]: dict(d) for d in drawn}  # copies: `drawn` stays as saved, to see what changed
             # what you did to them since: deleted ones stay deleted, moved ones are yours; either way their first point
@@ -193,25 +209,25 @@ class LineKeeper:
                     gone.append(did)
                     del mine[did]
             # first points used up, kept for 6 hours: those of lines that broke, and of lines you deleted
-            kept_used = state[symbol].setdefault("used", {"down": [], "up": []})
+            kept_used = state[key].setdefault("used", {"down": [], "up": []})
             for did, m in mine.items():
                 if _closed_through(by_id[did], m["side"], bars, tz) and int(by_id[did]["t1"]) not in kept_used[m["side"]]:
                     kept_used[m["side"]].append(int(by_id[did]["t1"]))
             for side in kept_used:
-                kept_used[side] = [t for t in kept_used[side] if now.timestamp() - t < MAX_AGE.total_seconds() * 2]
+                kept_used[side] = [t for t in kept_used[side] if now.timestamp() - t < MAX_AGE.total_seconds() * 2 * self.step]
             used = {side: set(ts) for side, ts in kept_used.items()}
             for g in gone:
                 side, t1 = _parse_id(g)
                 if side:
                     used[side].add(t1)
-            fits = current_lines(bars, used)
+            fits = current_lines(bars, used, self.step, self.clock)
             for side in ("down", "up"):
                 fit = fits.get(side)
                 if fit is None:
                     continue
                 ours = [did for did in mine if mine[did]["side"] == side]
                 active = ours[-1] if ours else None
-                fresh = _drawing(fit, "", tz)
+                fresh = _drawing(fit, "", tz, self.tf, self.clock)
                 if active and by_id[active]["t1"] == fresh["t1"] and not _closed_through(by_id[active], side, bars, tz):
                     if _coords(by_id[active]) != _coords(fresh):  # redrawn through the new swing point
                         by_id[active].update({k: fresh[k] for k in ("p1", "t2", "p2", "name")})
@@ -220,7 +236,7 @@ class LineKeeper:
                     continue
                 if active and _coords(by_id[active]) == _coords(fresh):
                     continue
-                did = line_id(side, fresh["t1"], fresh["t2"])
+                did = line_id(side, fresh["t1"], fresh["t2"], self.tf)
                 if did in by_id:
                     continue
                 for old in [x for x in mine if mine[x]["side"] == side]:
@@ -236,10 +252,10 @@ class LineKeeper:
             # the newest few each side, none older than 6 hours
             for side in ("down", "up"):
                 ours = [did for did in mine if mine[did]["side"] == side]
-                for did in ours[:-KEEP] + [x for x in ours[-KEEP:] if now.timestamp() - by_id[x]["t2"] > MAX_AGE.total_seconds()]:
+                for did in ours[:-KEEP] + [x for x in ours[-KEEP:] if now.timestamp() - by_id[x]["t2"] > MAX_AGE.total_seconds() * self.step]:
                     by_id.pop(did, None)
                     mine.pop(did, None)
-            state[symbol]["gone"] = gone[-200:]
+            state[key]["gone"] = gone[-200:]
             out = [by_id[d["id"]] for d in drawn if d["id"] in by_id] + [d for k, d in by_id.items() if k not in {x["id"] for x in drawn}]
             if out != drawn:
                 self.drawings.save(symbol, out, tz)

@@ -131,3 +131,37 @@ def test_the_drawings_endpoint_merges_a_stale_page(web):  # noqa: F811
     web.post_ok("/api/drawings", {"symbol": "SPY", "drawings": [newer]})  # the keeper's redraw, as far as the page knows
     r = web.post_ok("/api/drawings", {"symbol": "SPY", "drawings": [stale], "auto_seen": {stale["id"]: stale}})
     assert r.json()["drawings"][0]["p2"] == 101.05
+
+
+def hourly(points: list[tuple[int, float]]) -> list[Bar]:
+    """The same shapes on 1-hour candles of extended hours (4:00-20:00): candle k is the k-th trading hour from Monday
+    Nov 23 4:00, so nights don't count, as on the chart."""
+    one = path(points)
+    out = []
+    for k, b in enumerate(one):
+        day, hour = divmod(k, 16)
+        t = datetime(2026, 11, 23 + day, 4, tzinfo=TZ) + timedelta(hours=hour)
+        out.append(Bar(t, b.o, b.h, b.l, b.c, b.v))
+    return out
+
+
+def test_the_1h_and_4h_keepers_draw_their_own_lines(tmp_path):
+    """The same rules on 1-hour candles (a leg of at most 45 candles, points 8 or more apart, nights not counted):
+    a line through the top and the lower high, saved as auto1h-..., on the extended-hours clock. The 1-minute
+    keeper's lines and state are left alone."""
+    from paperbot.linekeeper import is_keeper_id
+
+    bars = hourly(FALLING)
+    down = current_lines(bars, None, 60, "ext")["down"]
+    assert (down.a.t, down.b.t) == (bars[5].t, bars[17].t) and bars[17].t.date() > bars[5].t.date()  # across a night
+    store = Drawings(tmp_path / "drawings.json")
+    store.save("SPY", [{"id": "mine", "kind": "hline", "t1": 0, "p1": 99.0}], TZ)
+    k1 = LineKeeper(tmp_path, "1h")
+    said = k1.run("SPY", bars, TZ, bars[-1].t + timedelta(hours=1, minutes=1))
+    lines = {d["id"]: d for d in store.get("SPY")}
+    hour = [d for d in lines.values() if d["id"].startswith("auto1h-d")]
+    assert said and len(hour) == 1 and hour[0]["clock"] == "ext" and hour[0]["tf"] == "1h" and hour[0]["name"].startswith("1h down line")
+    assert "mine" in lines and is_keeper_id(hour[0]["id"]) and is_keeper_id("auto4h-u1-2") and not is_keeper_id("mine")
+    assert "SPY|1h" in k1.load() and "SPY" not in k1.load()  # its own state, beside the 1-minute keeper's
+    # a page that saved before it saw the new line doesn't remove it
+    assert merge_page_save(store.get("SPY"), [lines["mine"]], {})[1]["id"] == hour[0]["id"]

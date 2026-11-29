@@ -46,7 +46,8 @@ the early work; `git log` has every commit message.
 | 11-28 | `cf406d0` | The newest 16 minutes come from Robinhood's live candles, not IEX (Robinhood within 1¢ of the tape on 79% of SPY minutes vs 33% for IEX; IEX nearly empty before/after hours). 514 tests |
 | 11-28 | `1bad785` | **Trend line sim**: the reel's strategy, 40-day backtest with real 0DTE prices, video-style replay page, live paper simulation. 535 tests |
 | 11-28 | `dc38073` | This knowledge base (`docs/kb/`) and `CLAUDE.md` |
-| 11-28 | (next) | Trend line sim strategies **C** (the Charts tab's break and retest on line keeper lines, guard exit) and **Tori Trades** (the same on Auto trend lines), after the owner asked how the sim compares with the Charts tab. C −$618, Tori Trades −$959 over 40 days. 547 tests |
+| 11-28 | `b669811` | Trend line sim strategies **C** (the Charts tab's break and retest on line keeper lines, guard exit) and **Tori Trades** (the same on Auto trend lines), after the owner asked how the sim compares with the Charts tab. C −$618, Tori Trades −$959 over 40 days. 547 tests |
+| 11-29 | (next) | Charts tab: dragging back no longer snaps to the newest candles (an indicator pane's reset pulled the chart back); **1h and 4h line keepers**. Trend line sim: keeps your zoom while playing; **1m / 5m / 1h candle switch** with warm-up days and option candles of the same size (5m: C +$662, Tori Trades +$979). 553 tests |
 
 ## Questions answered along the way (no code change)
 

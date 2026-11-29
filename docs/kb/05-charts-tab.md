@@ -42,7 +42,10 @@ Second, tick and range charts and the footprint are built from IEX trades (live)
 - **Layouts**: 1, 2, 3, 4, 6, 8, 9, 12 or 16 charts, each its own symbol/interval/type/indicators. **Watchlists** (any
   number, `logs/watchlists.json`); "Scan these" makes a list the scanner's live symbols.
 - Reload: each chart reloads every 5 s with 1-2 charts on screen, 10 s up to 6, 20 s beyond, 60 s for daily (`ctTick`,
-  checked every 2.5 s, only while the tab is visible).
+  checked every 2.5 s, only while the tab is visible). A reload keeps your scroll and zoom (`ctFill` keepView). Fixed
+  2026-11-29: an indicator pane (RSI...) reset its own view on new data and the two-way sync dragged the price chart
+  back to the newest candles; now the price chart leads for 1.5 s after a fill (`v.holdSync`) and pushes its range to
+  the panes.
 
 ## Overlays (the "Overlays ▾" menu, per chart; `p.ov` flags)
 
@@ -80,7 +83,7 @@ engulfing +1"), bullish under, bearish over; "compact" labels become a small tri
 - **Line alert** (select a line): crossing it, or break and retest, on closed candles; follows the line if moved.
 - **Risk** button: shares/contracts from account size, risk % (1%), entry and stop (defaults past the nearest line).
 
-## The 1-minute line keeper (`linekeeper.py`, `scan.line_keeper`)
+## The line keeper (`linekeeper.py`, `scan.line_keeper`): 1m, and since 2026-11-29 1h and 4h
 
 Every minute (web service, `alert_checks`), on watchlist + held symbols (8 at most), on settled 1-minute candles from
 `live_minutes()` (last 180 candles): swing points 3 candles each side; the falling line from the top of the current leg
@@ -90,6 +93,13 @@ low) until a candle closes through it; then kept as is (with its marks) and its 
 side, none older than 6 h. Saved with the owner's lines, ids `auto1m-...`, clock `24h`; a keeper line the owner moves
 or deletes is left alone forever (`logs/linekeeper.json`). The page sends the keeper lines it last saw with each save so
 a stale page can't undo new ones (`merge_page_save`).
+
+**1h and 4h keepers** (`FRAMES = {"1m": (1, "24h"), "1h": (60, "ext"), "4h": (240, "ext")}`; `LineKeeper(folder, tf)`):
+the same rules with lengths in candles (leg ≤ 45 candles, points ≥ 8 apart, dropped after 360 candles), on 1-minute
+candles resampled to 1h/4h over extended hours (`resample_minutes(..., 60|240, True)`, from 4:00), 14 / 30 sessions
+(`server.HOURLY_SESSIONS`). Run in `alert_checks` once per closed 1h/4h candle, 4:01-20:02, on the same symbols. Ids
+`auto1h-…`/`auto4h-…` (`is_keeper_id` matches any `auto<n>[mh]-`), clock `ext`, `tf` "1h"/"4h"; state per symbol and
+timeframe (`"SPY|1h"` in linekeeper.json). The guard counts them as lines.
 
 ## The position guard (`guard.py`, `/api/guard`, `logs/guard.json`, `logs/guard_log.jsonl`)
 

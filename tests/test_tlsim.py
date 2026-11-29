@@ -212,7 +212,7 @@ def test_strategy_c_is_the_charts_tabs_break_and_retest(seed, kind):
         r = recs[t.line]
         assert r["born"] < t.entry_t and (r["end"] is None or r["end"] >= t.entry_t)  # drawn before the entry candle
         d = {"id": "x", "kind": "trend", "t1": r["t1"], "p1": r["p1"], "t2": r["t2"], "p2": r["p2"],
-             "clock": "24h" if kind == "C" else "ext", "extend": True}
+             "clock": "rth", "extend": True}
         stages = track(line_from_json(d, TZ), bars[:t.entry_i + 1], 0.1)
         assert stages[-1].stage == "confirmed" and stages[-1].index == t.entry_i
         assert (stages[-1].side == "up") == (t.side == "long") and t.target is None and t.entry == bars[t.entry_i].c
@@ -228,3 +228,40 @@ def test_strategy_c_is_the_charts_tabs_break_and_retest(seed, kind):
             assert t.why == "time" and (bars[t.exit_i].t + timedelta(minutes=1)).time() >= time(15, 55)
     for a, b in zip(res.trades[kind], res.trades[kind][1:]):
         assert b.entry_i > a.exit_i  # one at a time
+
+
+def two_days(seed: int) -> list[Bar]:
+    """Two regular sessions of 1-minute candles: Tuesday Nov 24 then Wednesday Nov 25."""
+    first = [Bar(b.t - timedelta(days=1), b.o, b.h, b.l, b.c, b.v) for b in session(seed + 100)]
+    gap = first[-1].c - 600.0
+    return first + [Bar(b.t, b.o + gap, b.h + gap, b.l + gap, b.c + gap, b.v) for b in session(seed)]
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_5_minute_candles_trade_only_the_last_day_and_never_look_ahead(seed):
+    """On 5-minute candles the day before warms up the lines and indicators; trades are only on the last day, entered on
+    candles closing 9:45-15:30, and cutting the candles short changes nothing that came before the cut."""
+    bars = tlsim.to_step(two_days(seed), 5)
+    assert {b.t.minute % 5 for b in bars} == {0} and bars[0].t.time() == time(9, 30) and len(bars) == 156
+    full = tlsim.run_day(bars, step=5)
+    every = [t for ts in full.trades.values() for t in ts]
+    assert every, "some trades on a random session"
+    for t in every:
+        b = bars[t.entry_i]
+        assert b.t.date() == DAY and time(9, 45) <= (b.t + timedelta(minutes=5)).time() <= time(15, 30)
+    x = tlsim.rth_minutes(bars)
+    assert x[78] - x[77] == 5 and x[1] - x[0] == 5  # across the night: one candle, five regular-hours minutes
+    cut = 120
+    part = tlsim.run_day(bars[:cut], step=5)
+    assert [(s.i, s.kind, s.side) for s in part.signals] == [(s.i, s.kind, s.side) for s in full.signals if s.i < cut]
+
+
+def test_the_live_sim_builds_its_candles_from_today_and_the_warm_up_days():
+    minutes = two_days(3)
+    now = datetime.combine(DAY, time(11, 2, 30), tzinfo=TZ)
+    five = tlsim.live_bars(minutes, time(16), now, "5m")
+    assert five[-1].t == datetime.combine(DAY, time(10, 55), tzinfo=TZ)  # 11:00-11:05 hasn't closed
+    assert five[0].t.date() == DAY - timedelta(days=1) and len([b for b in five if b.t.date() == DAY]) == 18
+    one = tlsim.live_bars(minutes, time(16), now, "1m")
+    assert one[0].t.date() == DAY and one[-1].t == datetime.combine(DAY, time(11, 1), tzinfo=TZ)
+    assert tlsim.live_bars(minutes, time(16), now - timedelta(days=1, hours=3), "5m") == []  # nothing yet that day
