@@ -42,10 +42,16 @@ Second, tick and range charts and the footprint are built from IEX trades (live)
 - **Layouts**: 1, 2, 3, 4, 6, 8, 9, 12 or 16 charts, each its own symbol/interval/type/indicators. **Watchlists** (any
   number, `logs/watchlists.json`); "Scan these" makes a list the scanner's live symbols.
 - Reload: each chart reloads every 5 s with 1-2 charts on screen, 10 s up to 6, 20 s beyond, 60 s for daily (`ctTick`,
-  checked every 2.5 s, only while the tab is visible). A reload keeps your scroll and zoom (`ctFill` keepView). Fixed
-  2026-11-29: an indicator pane (RSI...) reset its own view on new data and the two-way sync dragged the price chart
-  back to the newest candles; now the price chart leads for 1.5 s after a fill (`v.holdSync`) and pushes its range to
-  the panes.
+  checked every 2.5 s, only while the tab is visible). A reload keeps your zoom and (`ctKeptView`) either the newest
+  candle where it was, if it was on screen, so the chart moves on with each new candle as TradingView does, or, scrolled
+  back, the same candles (matched by time, so More history doesn't move them). The price chart leads and pushes its
+  range to the panes; a pane leads only within 1 s of your own wheel/drag/touch on it (`v.paneInput`), never because
+  its data reloaded. Each reload rebinds the indicator series to that load's values (by study id and output key).
+  History: 2026-11-29 a pane's reset dragged the price chart back to the newest candles (then fixed with a 1.5 s
+  `holdSync`); 2026-11-30 the owner, zoomed in live, couldn't keep the newest candles on screen: reloads restored the
+  same candle positions so new candles landed past the right edge, holdSync dropped scrolling on the RSI pane after
+  each reload (the two out of step), and the indicators were never refreshed after the chart was built (the RSI
+  stopped at the minute the page was opened).
 
 ## Overlays (the "Overlays ▾" menu, per chart; `p.ov` flags)
 
@@ -75,6 +81,13 @@ engulfing +1"), bullish under, bearish over; "compact" labels become a small tri
   extend, name, color, tf}`.
 - A line moves at a steady rate per hour of **trading** (`market_clock`: nights, weekends and NYSE holidays skipped), so
   it's straight and at the same price on every interval of its session; 24h-session lines run through the night.
+- On a chart of another session (a 24h keeper line on a Regular-hours chart, say) a line is drawn **solid and straight**
+  as long as both clocks agree; where they don't (a night the chart leaves out, or the night an extended line doesn't
+  count on a 24h chart) it **breaks** (`ctdGaps`), and a line with such a break is dashed all along (`ctdCrosses`), with
+  the chart's note saying why. Past the newest candle (and before the first) minute charts run on one interval a candle
+  (`ctdEdgeTime`); hourly and longer use the average pace (`ctdStep`). Until 2026-11-30 the average was used on minute
+  charts too and counted last night's gap early in the day: 24h lines on a Regular-hours 1m chart shot up or down
+  ~20× too fast past the newest candle, and every other-session line was dashed.
 - A trend line drawn on interval X is hidden on intervals more than 15× X (`ctdHidden`): a 1-minute line shows on 5m and
   15m, not on 1h.
 - **Break and retest marks** (`trendlines.track`, on the chart's own closed candles): "Break ↑/↓" where a candle closes

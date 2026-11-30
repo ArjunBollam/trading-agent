@@ -51,7 +51,9 @@ the early work; `git log` has every commit message.
 | 11-29 | `ff700f7` | Trend line sim **Manual mode**: you place calls and puts (with optional stop and target) while the candles play and the lines draw themselves; priced on the real option (`/api/tlsim/price`); 4h candles in the sim. 555 tests |
 | 11-29 | `ed1666a` | Sim fixes after the owner's testing: a chosen day shows and plays **only its own candles** from 9:30 (warm-up days hidden, used for lines/Stochastic); your manual trades from the first candle (no 9:45 limit, no "play on to its first candle" block); zoom kept when stepping back with Follow off; keys work after typing a stop; settings remembered on reload |
 | 11-30 | `1d47587` | AI read: Groq's strict-schema rejection (answer missing `patterns`/`watch`) no longer stops the read; the turned-down answer is used and checked, else one non-strict retry. 557 tests |
-| 11-30 | (next) | Line keeper: a broken 1m line goes 30 minutes after its break (broken pre-market lines stayed until 6 h after their last point and cluttered the open; the owner read them as old). 1h/4h unchanged. 558 tests |
+| 11-30 | `3529bec` | Line keeper: a broken 1m line goes 30 minutes after its break (broken pre-market lines stayed until 6 h after their last point and cluttered the open; the owner read them as old). 1h/4h unchanged. 558 tests |
+| 11-30 | (next) | Charts tab: lines straight on every session. Past the newest candle a minute chart now runs one interval a candle (the 50-candle average had counted last night's gap: on a Regular-hours 1m chart at 10:18 the keeper's lines bent up or down ~20× too fast, the owner's screenshot); lines on another session's clock break over nights instead of joining steeply or running flat; solid unless they break |
+| 11-30 | (next) | Charts tab, live: zoomed in on the newest candles, the chart now moves on with each new candle (they used to land past the right edge); the RSI pane and price chart stay in step (scrolling the RSI pane right after a reload was dropped); indicators refresh with every reload (they were frozen at page load) |
 
 ## Questions answered along the way (no code change)
 

@@ -473,6 +473,9 @@ function ctBuild(v) {
       handleScroll: true, handleScale: true,
     });
     v.panes.set(id, { el, chart, legend: $(".ct-pane-legend", el), series: [] });
+    // your own scrolling or zooming on this pane (wheel, trackpad, drag): only that moves the price chart with it
+    const mine = (e) => { if (e.type !== "mousemove" || e.buttons) v.paneInput = { chart, at: Date.now() }; };
+    for (const type of ["wheel", "mousedown", "mousemove", "touchstart", "touchmove"]) el.addEventListener(type, mine, { capture: true, passive: true });
   }
   for (const s of d.studies || []) {
     const target = s.pane === "price" ? { chart: v.chart } : v.panes.get(s.pane);
@@ -490,9 +493,12 @@ function ctBuild(v) {
   // the panes follow the price chart's scrolling and zoom, and its crosshair
   let syncing = false;
   const follow = (from) => (r) => {
-    // right after a reload a pane's new data resets its own view to the newest candles: it mustn't drag the price
-    // chart there (that undid scrolling back in time, every few seconds); the price chart leads, the panes follow it
-    if (syncing || !r || (from !== v.chart && Date.now() < (v.holdSync || 0))) return;
+    // the price chart leads and the panes follow it. A pane leads only while you scroll or zoom on it: its own view
+    // changes when its data is reloaded (every few seconds) and must never pull the price chart (that undid your
+    // scrolling); and the time-based hold that used to stop that also dropped your own scrolling on the RSI pane for
+    // 1.5 s after each reload, leaving the two out of step
+    if (syncing || !r) return;
+    if (from !== v.chart && !(v.paneInput?.chart === from && Date.now() - v.paneInput.at < 1000)) return;
     syncing = true;
     for (const c of [v.chart, ...[...v.panes.values()].map((p) => p.chart)]) if (c !== from) c.timeScale().setVisibleLogicalRange(r);
     syncing = false;
@@ -533,6 +539,7 @@ function ctFill(v, keepView) {
   v.index = new Map(bars.map((b, k) => [b[0], k]));
   v.clk = null; // the market clock at each candle, worked out again when a line is drawn
   v.steps = null;
+  v.crossing = null; // which lines break over a night on this chart (ctdCrosses)
   if (d.holidays && JSON.stringify(d.holidays) !== JSON.stringify(CT.holidays)) { CT.holidays = d.holidays; CT.holidayStarts = {}; }
   const last = bars.at(-1);
   const prec = last ? ctPrecision(last[4]) : 2;
@@ -564,6 +571,13 @@ function ctFill(v, keepView) {
       return { time: b[0], value: b[5], color: b[4] >= b[1] ? `rgba(8,153,129,${a})` : `rgba(242,54,69,${a})` };
     }));
   }
+  // each indicator takes this load's values: the series were made when the chart was built, with that load's, and
+  // were redrawn from those ever after (the RSI stopped at the minute the page was opened while the candles went on)
+  const fresh = new Map((d.studies || []).flatMap((st) => st.outputs.map((o) => [`${st.id}|${o.key}`, { study: st, out: o }])));
+  for (const s of v.studySeries) {
+    const f = fresh.get(`${s.study.id}|${s.out.key}`);
+    if (f) { s.study = f.study; s.out = f.out; }
+  }
   for (const s of v.studySeries) {
     const colorFor = (val, k) => {
       if (s.out.kind !== "hist") return undefined;
@@ -581,8 +595,9 @@ function ctFill(v, keepView) {
   for (const pane of v.panes.values()) pane.chart.applyOptions({ timeScale: { rightOffset: 8 } });
   ctPaintOverlays(v);
   v.profiles.update();
-  v.holdSync = Date.now() + 1500;
-  if (range) v.chart.timeScale().setVisibleLogicalRange(range);
+  const view = ctKeptView(v, range, bars);
+  v.times = bars.map((b) => b[0]);
+  if (view) v.chart.timeScale().setVisibleLogicalRange(view);
   else if (bars.length) {
     const show = Math.min(bars.length, CT.layout > 4 ? 80 : 160);
     v.chart.timeScale().setVisibleLogicalRange({ from: bars.length - show, to: bars.length + 6 });
@@ -741,6 +756,24 @@ function ctLoadAll() {
 }
 
 // live: each chart again every few seconds while the tab is open (not while replaying it)
+// the view to keep after new data (`range` was the view before it). With the newest candle on screen, it stays where it
+// was and the chart moves on with each new candle (as TradingView does: zoomed in on the latest candles, new ones used
+// to land past the right edge, out of sight). Looking back in time, the same candles stay on screen, even when older
+// candles were added in front (More history)
+function ctKeptView(v, range, bars) {
+  const old = v.times || [];
+  if (!range || !old.length || !bars.length) return range;
+  const last = old.length - 1;
+  let shift;
+  if (range.to > last - 0.5 && range.from < last + 0.5) shift = bars.length - 1 - last;
+  else {
+    const k = Math.max(0, Math.min(last, Math.round(range.from)));
+    const j = v.index.get(old[k]);
+    shift = j == null ? 0 : j - k;
+  }
+  return shift ? { from: range.from + shift, to: range.to + shift } : range;
+}
+
 function ctTick() {
   if (activeTab() !== "charts" || document.hidden) return;
   const now = Date.now();
@@ -1305,22 +1338,44 @@ function ctdX(ts, k) {
   return b == null ? a : a + f * (b - a);
 }
 
+// on a minute (or seconds) chart, the time of a candle position past either end: the candles that would come next, one
+// interval apart. (An average over the last candles would count the night when they cross it: early in the day on a
+// regular-hours 1m chart a 24-hour line ran on 22 times too fast past the newest candle.) Null on hourly and longer
+// charts, where the average over the last candles is the pace (ctdStep)
+function ctdEdgeTime(v, k) {
+  const d = v.data, n = d.bars.length, sec = d.seconds || ctdSeconds(d.tf);
+  if (!d.intraday || d.synthetic || !sec || sec >= 3600) return null;
+  return k <= 0 ? d.bars[0][7] + k * sec : d.bars[n - 1][7] + (k - n + 1) * sec;
+}
+
+// how far the clock moves in one candle just past an end (0 when the line's clock stands still then, as a regular-hours
+// line's does after 16:00), or null where ctdEdgeTime doesn't apply
+function ctdEdgeStep(v, mode, right) {
+  const n = v.data.bars.length;
+  const a = ctdEdgeTime(v, right ? n - 1 : -1), b = ctdEdgeTime(v, right ? n : 0);
+  return a == null || b == null ? null : ctdClock(b, mode) - ctdClock(a, mode);
+}
+
 // where a moment (in session time) falls on the chart, in candles: fractional, and past either end at the chart's pace
 function ctdLogical(v, c, mode) {
   const clk = ctdClocks(v, mode), n = clk.length;
   if (!n) return null;
-  const step = ctdStep(v, mode);
-  if (c <= clk[0]) return (c - clk[0]) / step;
-  if (c >= clk[n - 1]) return n - 1 + (c - clk[n - 1]) / step;
+  const edge = (right) => { const s = ctdEdgeStep(v, mode, right); return s > 0 ? s : ctdStep(v, mode); };
+  if (c <= clk[0]) return (c - clk[0]) / edge(false);
+  if (c >= clk[n - 1]) return n - 1 + (c - clk[n - 1]) / edge(true);
   let lo = 0, hi = n - 1;
   while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (clk[mid] <= c) lo = mid; else hi = mid; }
   return clk[hi] === clk[lo] ? lo : lo + (c - clk[lo]) / (clk[hi] - clk[lo]);
 }
 
 function ctdClockAt(v, k, mode) {
-  const clk = ctdClocks(v, mode), n = clk.length, step = ctdStep(v, mode);
-  if (k <= 0) return clk[0] + k * step;
-  if (k >= n - 1) return clk[n - 1] + (k - n + 1) * step;
+  const clk = ctdClocks(v, mode), n = clk.length;
+  if (k <= 0 || k >= n - 1) {
+    const t = ctdEdgeTime(v, k); // the candle that would be there
+    if (t != null) return ctdClock(t, mode);
+    const step = ctdStep(v, mode);
+    return k <= 0 ? clk[0] + k * step : clk[n - 1] + (k - n + 1) * step;
+  }
   const i = Math.floor(k);
   return clk[i] + (k - i) * (clk[i + 1] - clk[i]);
 }
@@ -1346,18 +1401,46 @@ function ctdPath(v, line, end = null) {
   if (line.kind !== "hline") a = ctdLogical(v, ctdClock(line.t1, mode), mode);
   if (line.kind === "trend" && !line.extend) z = ctdLogical(v, ctdClock(line.t2, mode), mode);
   if (end != null) z = Math.min(z, end);
-  const from = Math.max(a, left), to = Math.min(z, right);
+  let from = Math.max(a, left), to = Math.min(z, right);
   if (a == null || !(to >= from)) return [];
+  const gap = line.kind === "trend" ? ctdGaps(v, mode) : () => false;
+  // a line that starts (or ends) in a night this chart leaves out starts at the next candle (ends at the one before),
+  // instead of a hook down or up within a candle's width
+  if (from > Math.floor(from) && gap(Math.floor(from))) from = Math.floor(from) + 1;
+  if (to > Math.floor(to) && gap(Math.floor(to))) to = Math.floor(to);
+  if (!(to >= from)) return [];
+  const ks = [from];
+  if (line.kind === "trend") for (let k = Math.ceil(from); k < to; k++) if (k > from) ks.push(k);
+  if (to > ks.at(-1)) ks.push(to);
   const pts = [];
-  const at = (k) => {
+  ks.forEach((k, j) => {
+    // across a night this chart leaves out, the line moves on with no candles to show it: a break, not a steep join
+    if (j && Number.isInteger(k) && ks[j - 1] <= k - 1 && gap(k - 1) && pts.length && pts.at(-1) !== null) pts.push(null);
     const x = ctdX(ts, k);
     const y = v.series.priceToCoordinate(line.kind === "trend" ? ctdPriceAt(line, ctdClockAt(v, k, mode)) : line.p1);
     if (x != null && y != null) pts.push([x, y]);
-  };
-  at(from);
-  if (line.kind === "trend") for (let k = Math.ceil(from); k < to; k++) at(k);
-  at(to);
+  });
+  while (pts.length && pts.at(-1) === null) pts.pop();
   return pts;
+}
+
+// the chart's own session clock: "24h", "ext" or "rth"
+const ctdChartClock = (v) => (v.data.session === "24h" ? "24h" : v.panel.ext ? "ext" : "rth");
+
+// whether, between candles i and i+1, a line on another session's clock isn't drawn: it moves on through time this
+// chart leaves out (a night on a regular-hours or extended chart: its clock jumps where the chart's doesn't; a minute
+// with no trade isn't one), or the chart shows time its clock doesn't count (an extended-hours line through the night
+// on a 24-hour chart, a regular-hours one before 9:30 and after 16:00), where it would run flat
+function ctdGaps(v, mode) {
+  const d = v.data, here = ctdChartClock(v);
+  if (mode === here || !d.intraday || d.synthetic) return () => false;
+  const lc = ctdClocks(v, mode), hc = ctdClocks(v, here), n = lc.length;
+  const tol = Math.max(2 * (d.seconds || ctdSeconds(d.tf) || 60), 600);
+  return (i) => {
+    if (i < 0 || i + 1 >= n) return false;
+    const dl = lc[i + 1] - lc[i], dh = hc[i + 1] - hc[i];
+    return dl - dh > tol || (dl === 0 && dh > 0);
+  };
 }
 
 function ctdAnchor(v, line, which) {
@@ -1390,19 +1473,33 @@ function ctdHidden(v, line) {
 function ctdOtherSession(v, line) {
   const d = v.data;
   if (line.kind !== "trend" || !d.intraday) return false;
-  const here = d.session === "24h" ? "24h" : v.panel.ext ? "ext" : "rth";
-  return (line.clock || "ext") !== here;
+  return (line.clock || "ext") !== ctdChartClock(v);
 }
 
 const CTD_SESSION_NAMES = { "24h": "24 hours", ext: "Extended 4:00–20:00", rth: "Regular hours" };
 
+// whether a trend line breaks somewhere on this chart's candles (ctdGaps): it's then dashed all along, wherever you
+// scroll, and the chart's note says why
+function ctdCrosses(v, l) {
+  if (!ctdOtherSession(v, l)) return false;
+  v.crossing ||= new Map();
+  const key = `${l.id}|${l.t1}|${l.t2}|${l.clock}|${l.extend}`;
+  if (v.crossing.has(key)) return v.crossing.get(key);
+  const mode = l.clock || "ext", gap = ctdGaps(v, mode), n = v.data.bars.length;
+  const a = ctdLogical(v, ctdClock(l.t1, mode), mode), b = l.extend ? n - 1 : ctdLogical(v, ctdClock(l.t2, mode), mode);
+  let out = false;
+  if (a != null && b != null) for (let i = Math.max(0, Math.ceil(a)); i < Math.min(n - 1, b); i++) if (gap(i)) { out = true; break; }
+  v.crossing.set(key, out);
+  return out;
+}
+
 function ctdLineNotes(v) {
   const lines = ctdLines(v.panel.symbol).filter((l) => l.kind === "trend");
   const hidden = lines.filter((l) => ctdHidden(v, l)).length;
-  const other = [...new Set(lines.filter((l) => !ctdHidden(v, l) && ctdOtherSession(v, l)).map((l) => l.clock || "ext"))];
+  const other = [...new Set(lines.filter((l) => !ctdHidden(v, l) && ctdCrosses(v, l)).map((l) => l.clock || "ext"))];
   const out = [];
   if (hidden) out.push(`${hidden} trend line${hidden === 1 ? "" : "s"} drawn on a much shorter interval ${hidden === 1 ? "isn't" : "aren't"} shown here`);
-  if (other.length) out.push(`Dashed lines were drawn on ${other.map((c) => `"${CTD_SESSION_NAMES[c]}"`).join(" or ")}: pick that session to see them straight`);
+  if (other.length) out.push(`Dashed lines were drawn on ${other.map((c) => `"${CTD_SESSION_NAMES[c]}"`).join(" or ")} whose hours differ from this chart's: they break where the two differ (the nights). Pick that session to see them in one piece`);
   return out;
 }
 const ctdTicker = (sym) => /^[A-Z][A-Z0-9.]{0,9}$/.test(sym);
@@ -1421,11 +1518,16 @@ class CtDrawings {
     const v = this.v, d = v.data, p = v.panel;
     if (!this.chart || !d || d.synthetic || !d.bars.length) return;
     target.useMediaCoordinateSpace(({ context: ctx }) => {
-      const stroke = (pts, color, width, dash) => {
+      const stroke = (pts, color, width, dash) => { // a null in pts: a break (a night this chart leaves out)
         if (pts.length < 2) return;
         ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash || []);
-        ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
-        for (const q of pts.slice(1)) ctx.lineTo(q[0], q[1]);
+        ctx.beginPath();
+        let pen = false;
+        for (const q of pts) {
+          if (!q) { pen = false; continue; }
+          if (pen) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]);
+          pen = true;
+        }
         ctx.stroke(); ctx.setLineDash([]);
       };
       ctx.font = "600 10px -apple-system, BlinkMacSystemFont, sans-serif";
@@ -1446,7 +1548,8 @@ class CtDrawings {
         const pts = ctdPath(v, line);
         v.paths.set(line.id, pts);
         const on = CT.sel?.sym === p.symbol && CT.sel.id === line.id;
-        stroke(pts, line.color || "#2962ff", on ? 2.5 : 1.5, ctdOtherSession(v, line) ? [6, 4] : null);
+        // solid; dashed only for a line that breaks over a night on this chart (its hours differ from the chart's)
+        stroke(pts, line.color || "#2962ff", on ? 2.5 : 1.5, ctdCrosses(v, line) ? [6, 4] : null);
         if (on) {
           for (const w of line.kind === "trend" ? [1, 2] : [1]) {
             const q = ctdAnchor(v, line, w);
@@ -1488,6 +1591,7 @@ function ctdPoint(v, x, y) {
 function ctdDistance(px, py, pts) {
   let best = Infinity;
   for (let i = 1; i < pts.length; i++) {
+    if (!pts[i - 1] || !pts[i]) continue; // a break
     const [x1, y1] = pts[i - 1], [x2, y2] = pts[i];
     const dx = x2 - x1, dy = y2 - y1, len = dx * dx + dy * dy;
     const t = len ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len)) : 0;

@@ -665,7 +665,9 @@ still holding; the stop goes just past the opposing line.
   its ends, change its colour, or delete it (the button, or the Delete key). Lines are kept per symbol in
   `logs/drawings.json` (`GET/POST /api/drawings`) and show on every time-based interval. A line moves at a steady rate per
   hour of trading (nights, weekends and NYSE holidays don't count), so it's straight and at the same price on every
-  interval of its session. Lines drawn on the 24-hour session run on through the night.
+  interval of its session. Lines drawn on the 24-hour session run on through the night. On a chart of another session
+  (the line keeper's 24-hour lines on a Regular-hours chart, say) a line stays solid and straight, and only breaks
+  (dashed) over a night that chart leaves out.
 - **Break and retest marks** on each line, on the chart's closed candles: "Break" where a candle closes through it, then
   "Retest held" where a later candle's wick comes back to the line (reaching it, or within a tenth of ATR) and closes on the
   broken side, or "Retest failed" where it closes back through. Hover a mark for what that candle did, with the prices.
