@@ -134,6 +134,10 @@ outside the day's range ±2%, unheld positions, and **watch prices not in the da
 items keep only `{price, what}` (what the price is, e.g. "1m down line from 13:13"); the card adds "(price X above/below)"
 from the guard's last close. The AI's own words on what crossing means are never shown (one read told a short that a
 break above "reinforces bearish bias"). It describes, never advises. Lean changes go to the phone.
+Groq's strict schema check sometimes turns gpt-oss's answer down (400 "Generated JSON does not match the expected
+schema", e.g. missing `patterns`/`watch`; seen 2026-11-30). `OpenAIReader.read` then uses the answer Groq returns in the
+error (`failed_generation`) if it has `positions` (tokens estimated), and `validate` checks it as usual; failing that, one
+retry without `strict`.
 
 ## Label rules on charts (owner's rules, see 09)
 

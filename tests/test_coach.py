@@ -346,3 +346,47 @@ def test_a_watch_price_keeps_only_what_it_is():
     assert "724.00" in text and "739.99" not in text
     assert clean["watch"] == [{"price": 724.0, "what": "the up line"}] and dropped == 3
     assert validate(ok, [POS["position"]], allowed, span)[0]["watch"][1] == {"price": 739.99, "what": "made up"}  # no text: no check
+
+
+def _schema_error(generation):
+    import httpx2
+    import openai
+
+    resp = httpx2.Response(400, request=httpx2.Request("POST", "https://api.groq.com/openai/v1/chat/completions"))
+    return openai.BadRequestError("Generated JSON does not match the expected schema", response=resp,
+                                  body={"message": "Generated JSON does not match the expected schema",
+                                        "code": "json_validate_failed", "failed_generation": generation})
+
+
+class FlakyOpenAI(FakeOpenAI):
+    """Turns the first call down with a schema error, then answers."""
+
+    def __init__(self, error, *answers):
+        super().__init__(*answers)
+        self.first_error = error
+
+    def create(self, **kw):
+        if self.first_error:
+            err, self.first_error = self.first_error, None
+            self.calls.append(kw)
+            raise err
+        return super().create(**kw)
+
+
+def test_an_answer_groq_turns_down_for_leaving_out_patterns_and_watch_is_still_used(tmp_path):
+    text, allowed, span = shown()
+    partial = {"positions": answer("against")["positions"]}  # no "patterns", no "watch"
+    client = FlakyOpenAI(_schema_error(json.dumps(partial)))
+    read = Coach(tmp_path).run("SPY", [POS], text, allowed, span,
+                               OpenAIReader(client, "groq", "openai/gpt-oss-20b", "medium"), NOW, "first read")
+    assert len(client.calls) == 1  # no second call: the turned-down answer was enough
+    assert read["positions"][0]["lean"] == "against" and read["patterns"] == [] and read["watch"] == []
+
+
+def test_an_unusable_turned_down_answer_retries_once_without_the_strict_check():
+    text, *_ = shown()
+    client = FlakyOpenAI(_schema_error('{"positions": '), answer("favors"))
+    got, *_ = OpenAIReader(client, "groq", "openai/gpt-oss-20b", "medium").read(text)
+    assert len(client.calls) == 2 and client.calls[0]["response_format"]["json_schema"]["strict"] is True
+    assert client.calls[1]["response_format"]["json_schema"]["strict"] is False
+    assert got["positions"][0]["lean"] == "favors"

@@ -295,6 +295,17 @@ def validate(answer: dict, labels: list[str], allowed: dict[str, set[float]] | s
     return {"positions": positions, "patterns": patterns[:4], "watch": watch[:4]}, dropped
 
 
+def failed_generation(e: Any) -> str | None:
+    """The answer a provider turned down for not matching the schema (Groq's "failed_generation"), if it sent it."""
+    body = getattr(e, "body", None)
+    if isinstance(body, dict):
+        inner = body.get("error") if isinstance(body.get("error"), dict) else body
+        gen = inner.get("failed_generation")
+        if isinstance(gen, str) and gen.strip():
+            return gen
+    return None
+
+
 def parse_json(raw: str, label: str) -> dict:
     """The answer's JSON object, even when a model wraps it in a code fence or a sentence."""
     for text in (raw, raw[raw.find("{"):raw.rfind("}") + 1] if "{" in raw else ""):
@@ -377,7 +388,25 @@ class OpenAIReader:
             kwargs["extra_body"] = {"reasoning_format": "hidden"}  # keeps Qwen's thinking out of its answer
         who = f"{self.label} {self.model}"
         try:
-            resp = self.client.chat.completions.create(**kwargs)
+            try:
+                resp = self.client.chat.completions.create(**kwargs)
+            except openai.BadRequestError as e:
+                # Groq's strict schema check turns down an answer that leaves something out (gpt-oss now and then
+                # skips the "patterns" and "watch" lists): its answer comes back in the error, and validate() checks it
+                # like any other; failing that, one more try without the strict check
+                gen = failed_generation(e)
+                if gen is None:
+                    raise
+                try:
+                    got = parse_json(gen, self.label)
+                except CoachError:
+                    got = None
+                if isinstance(got, dict) and isinstance(got.get("positions"), list):
+                    used = {"input_tokens": (len(SYSTEM) + len(text)) // 4, "output_tokens": len(gen) // 4}  # estimated
+                    return got, used, self.model, 0.0
+                kwargs = {**kwargs, "response_format": {"type": "json_schema", "json_schema": {
+                    **kwargs["response_format"]["json_schema"], "strict": False}}}
+                resp = self.client.chat.completions.create(**kwargs)
         except openai.AuthenticationError:
             raise CoachError(f"{self.label} refused the API key: check it in .env.", 600) from None
         except openai.RateLimitError as e:
