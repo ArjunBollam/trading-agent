@@ -90,7 +90,9 @@ Every minute (web service, `alert_checks`), on watchlist + held symbols (8 at mo
 (≤ 45 min before the latest lower swing high) through it (magenta `#e040fb`), and the rising line under the swing lows
 (cyan `#00bcd4`); ≥ 8 minutes long, only while no close has gone through. Redrawn through each new lower high (higher
 low) until a candle closes through it; then kept as is (with its marks) and its first point is used up. Newest 3 per
-side, none older than 6 h. Saved with the owner's lines, ids `auto1m-...`, clock `24h`; a keeper line the owner moves
+side, none older than 6 h, and (1m only, since 2026-11-30) none **broken more than 30 minutes ago** (`BROKEN_FOR`,
+counted from the close of the candle that went through, `_break`): long enough to see its break and retest, then off the
+chart (its first point stays used up). Saved with the owner's lines, ids `auto1m-...`, clock `24h`; a keeper line the owner moves
 or deletes is left alone forever (`logs/linekeeper.json`). The page sends the keeper lines it last saw with each save so
 a stale page can't undo new ones (`merge_page_save`).
 

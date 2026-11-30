@@ -38,6 +38,9 @@ LEG = timedelta(minutes=45)  # a line starts at most this long before its latest
 TOUCH_ATR = 0.15  # a swing point this close to the line (in average candle ranges) touches it
 KEEP = 3  # lines kept on each side
 MAX_AGE = timedelta(hours=6)
+# a broken line stays on the chart this long after the candle that closed through it, so its break and retest can be
+# seen, then goes (1-minute lines only; the 1h and 4h ones keep the rules above)
+BROKEN_FOR = {"1m": timedelta(minutes=30)}
 COLORS = {"down": "#e040fb", "up": "#00bcd4"}
 CLOCK = "24h"
 # the keeper's timeframes: label -> (candle minutes, clock). The 1-minute one runs every minute around the clock; the 1h
@@ -138,12 +141,18 @@ def _coords(d: dict) -> list:
     return [int(d["t1"]), round(float(d["p1"]), 2), int(d["t2"]), round(float(d["p2"]), 2)]
 
 
-def _closed_through(d: dict, side: str, bars: list[Bar], tz) -> bool:
-    """Whether a candle after the line's second point closed through it."""
+def _break(d: dict, side: str, bars: list[Bar], tz) -> Bar | None:
+    """The first candle after the line's second point that closed through it, if one did."""
     a = Bar(datetime.fromtimestamp(d["t1"], tz), 0, 0, 0, 0, 0)
     b = Bar(datetime.fromtimestamp(d["t2"], tz), 0, 0, 0, 0, 0)
     sign = 1 if side == "down" else -1
-    return any(sign * (x.c - _at(x.t, a, d["p1"], b, d["p2"], d.get("clock", CLOCK))) > 0 for x in bars if x.t > b.t)
+    return next((x for x in bars if x.t > b.t and sign * (x.c - _at(x.t, a, d["p1"], b, d["p2"], d.get("clock", CLOCK))) > 0),
+                None)
+
+
+def _closed_through(d: dict, side: str, bars: list[Bar], tz) -> bool:
+    """Whether a candle after the line's second point closed through it."""
+    return _break(d, side, bars, tz) is not None
 
 
 def merge_page_save(current: list[dict], posted: list[dict], seen: dict | None) -> list[dict]:
@@ -249,10 +258,20 @@ class LineKeeper:
                 by_id[did] = fresh
                 mine[did] = {"side": side, "at": _coords(fresh)}
                 said.append(f"{symbol}: drew {fresh['name']}")
-            # the newest few each side, none older than 6 hours
+            # the newest few each side, none older than 6 hours, and (1m) none broken more than 30 minutes ago
+            broken_for = BROKEN_FOR.get(self.tf)
+
+            def stale(did: str) -> bool:
+                if now.timestamp() - by_id[did]["t2"] > MAX_AGE.total_seconds() * self.step:
+                    return True
+                if broken_for is None:
+                    return False
+                x = _break(by_id[did], mine[did]["side"], bars, tz)
+                return x is not None and now - (x.t + timedelta(minutes=self.step)) >= broken_for
+
             for side in ("down", "up"):
                 ours = [did for did in mine if mine[did]["side"] == side]
-                for did in ours[:-KEEP] + [x for x in ours[-KEEP:] if now.timestamp() - by_id[x]["t2"] > MAX_AGE.total_seconds() * self.step]:
+                for did in ours[:-KEEP] + [x for x in ours[-KEEP:] if stale(x)]:
                     by_id.pop(did, None)
                     mine.pop(did, None)
             state[key]["gone"] = gone[-200:]

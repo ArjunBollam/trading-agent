@@ -165,3 +165,20 @@ def test_the_1h_and_4h_keepers_draw_their_own_lines(tmp_path):
     assert "SPY|1h" in k1.load() and "SPY" not in k1.load()  # its own state, beside the 1-minute keeper's
     # a page that saved before it saw the new line doesn't remove it
     assert merge_page_save(store.get("SPY"), [lines["mine"]], {})[1]["id"] == hour[0]["id"]
+
+
+def test_a_broken_1m_line_goes_30_minutes_after_its_break(tmp_path):
+    from paperbot.linekeeper import _break
+
+    k, store = LineKeeper(tmp_path), Drawings(tmp_path / "drawings.json")
+    k.run("SPY", path(FALLING), TZ, at(25))
+    down = next(d for d in store.get("SPY") if d["id"].startswith(PREFIX + "d"))
+    broke = FALLING + [(30, 101.5)]  # a close back over the line by 10:30
+    x = _break(down, "down", path(broke), TZ)
+    assert x is not None
+    closed = x.t + timedelta(minutes=1)  # when the candle that went through closed
+    k.run("SPY", path(broke), TZ, closed + timedelta(minutes=29, seconds=30))
+    assert any(d["id"] == down["id"] for d in store.get("SPY"))  # its break is still on the chart
+    k.run("SPY", path(broke), TZ, closed + timedelta(minutes=30, seconds=30))
+    assert not any(d["id"].startswith(PREFIX) for d in store.get("SPY"))  # gone, and its top starts no new line
+    assert k.load()["SPY"]["lines"] == {}

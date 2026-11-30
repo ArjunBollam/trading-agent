@@ -50,7 +50,8 @@ the early work; `git log` has every commit message.
 | 11-29 | `1f1d1c1` | Charts tab: dragging back no longer snaps to the newest candles (an indicator pane's reset pulled the chart back); **1h and 4h line keepers**. Trend line sim: keeps your zoom while playing; **1m / 5m / 1h candle switch** with warm-up days and option candles of the same size (5m: C +$662, Tori Trades +$979). 553 tests |
 | 11-29 | `ff700f7` | Trend line sim **Manual mode**: you place calls and puts (with optional stop and target) while the candles play and the lines draw themselves; priced on the real option (`/api/tlsim/price`); 4h candles in the sim. 555 tests |
 | 11-29 | `ed1666a` | Sim fixes after the owner's testing: a chosen day shows and plays **only its own candles** from 9:30 (warm-up days hidden, used for lines/Stochastic); your manual trades from the first candle (no 9:45 limit, no "play on to its first candle" block); zoom kept when stepping back with Follow off; keys work after typing a stop; settings remembered on reload |
-| 11-30 | (next) | AI read: Groq's strict-schema rejection (answer missing `patterns`/`watch`) no longer stops the read; the turned-down answer is used and checked, else one non-strict retry. 557 tests |
+| 11-30 | `1d47587` | AI read: Groq's strict-schema rejection (answer missing `patterns`/`watch`) no longer stops the read; the turned-down answer is used and checked, else one non-strict retry. 557 tests |
+| 11-30 | (next) | Line keeper: a broken 1m line goes 30 minutes after its break (broken pre-market lines stayed until 6 h after their last point and cluttered the open; the owner read them as old). 1h/4h unchanged. 558 tests |
 
 ## Questions answered along the way (no code change)
 

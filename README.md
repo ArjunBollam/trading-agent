@@ -706,7 +706,8 @@ still holding; the stop goes just past the opposing line.
   (magenta), and the rising line under the swing lows (cyan). It only draws lines no close has gone through yet,
   starting at most 45 minutes before their latest swing point and at least 8 minutes long. Each line is redrawn through
   each new lower high (higher low) until a candle closes through it. Then it stays as it was, with its Break and Retest
-  marks, and the next line starts from a later swing point. The newest 3 on each side are kept. They're saved with your
+  marks for 30 minutes after the break, then goes, and the next line starts from a later swing point. The newest 3 on
+  each side are kept, none older than 6 hours. They're saved with your
   lines (ids `auto1m-…`), so they show on the chart, can carry alerts, and the position guard counts them. A keeper
   line you move or delete is left alone, and no other line is started from its first point. The page sends what it
   last loaded with each save, so a copy up to 10 seconds old doesn't undo the keeper's newest lines.
