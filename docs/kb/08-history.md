@@ -53,12 +53,23 @@ the early work; `git log` has every commit message.
 | 11-30 | `1d47587` | AI read: Groq's strict-schema rejection (answer missing `patterns`/`watch`) no longer stops the read; the turned-down answer is used and checked, else one non-strict retry. 557 tests |
 | 11-30 | `3529bec` | Line keeper: a broken 1m line goes 30 minutes after its break (broken pre-market lines stayed until 6 h after their last point and cluttered the open; the owner read them as old). 1h/4h unchanged. 558 tests |
 | 11-30 | (next) | Charts tab: lines straight on every session. Past the newest candle a minute chart now runs one interval a candle (the 50-candle average had counted last night's gap: on a Regular-hours 1m chart at 10:18 the keeper's lines bent up or down ~20× too fast, the owner's screenshot); lines on another session's clock break over nights instead of joining steeply or running flat; solid unless they break |
+| 11-30 | (next) | Line keeper on 1m, **5m (new)**, 1h and 4h: 5m/1h/4h on regular-hours candles with candle clocks (`rth:5`, `rth:60`, `rth:240`: one step a candle), so solid and straight on the Regular hours chart (0 px bends checked on every interval); each interval's keeper lines (and their Break/Retest marks) show on that interval only. The old extended-hours 1h/4h lines broke into dashed pieces nightly on the owner's Regular hours 1h/4h charts and piled onto each other's charts. 560 tests |
 | 11-30 | (next) | Charts tab, live: zoomed in on the newest candles, the chart now moves on with each new candle (they used to land past the right edge); the RSI pane and price chart stay in step (scrolling the RSI pane right after a reload was dropped); indicators refresh with every reload (they were frozen at page load) |
+| 12-01 | (next) | Trend line sim, Manual: stepping back before your trade's exit reopens it (panel, Close and chart agree); Close said "No open trade" at 12:45 on Nov 27 after the half-day close-out had closed the put at 12:50. Buy is refused before a later trade of yours. Tested in the browser on 1m, 5m and 1h: stop, close-out, Close, step back, replay, reload |
+| 12-03 | (next) | Line keeper: a broken line says so, ", broke HH:MM" in its name and `broke` on the drawing; drawn solid to the break candle, faded and dashed after it. The owner's 1m up line from 08:37 (wick lows 08:37 and 09:17, broke 09:23 pre-market) cut through the Regular hours candles looking unbroken. Break times checked against the chart's candles (4 of 4 5m lines, to the pixel). 561 tests |
+| 12-04 | (next) | Audit: the Charts tab's candle-pattern labels are now checked live too (source `cdl`, 1m and 5m, Audit tab row "Candle patterns"); `claims.py` gained textbook checks for the 23 kinds it lacked (on/in neck, thrusting, tri-stars, gapping plays, mat hold, breakaway, ladder bottom...). A one-off check of 7,321 labels, every watchlist symbol, every chart from 1m to 1D, found 2 wrong: Deliberation on the SPY (2022-03-21) and SOXL (2024-05-22) daily charts, where one close fell. Fixed: it needs three rising closes. The owner's SPY 1m Shooting stars (11:12, 11:29, 11:39) check out. 573 tests |
 
 ## Questions answered along the way (no code change)
 
-- Do 5-minute auto trend lines exist? No: only 1-minute (`auto1m-`) lines are kept automatically; a 1m line shows on 5m and
-  15m charts (hidden past 15× its interval). 5-minute auto lines were discussed and deferred.
+- 2026-11-30, data only: at the owner's request, SPY's 13 hand-placed lines from Nov 19-27 (ids `ac6c86ad`, `night-up`,
+  `night-high`, `hour-down`, `nov19-high`, `today-1m-down`, `today-5m-down`, `lvl-727.80`, `lvl-729.27`, `lvl-720.40`,
+  `lvl-718.43`, `scalp-1m-down`, `today-low`) were deleted through `/api/drawings` (they cluttered the 1h/4h charts as
+  dashed pieces). Alerts keep their own copy of a line (`alerts.drawn_line` falls back to it), so the 21 SPY alerts set
+  on them (18 active, 3 paused) would have kept firing about lines no longer on the chart: deleted too, at the owner's
+  request (`/api/alerts/{id}` action delete). 6 other alerts remain.
+
+- Do 5-minute auto trend lines exist? Since 2026-11-30, yes (`auto5m-`, regular hours). Before that only 1-minute ones
+  (and from 11-29 1h/4h) were kept automatically.
 - Why did the dashboard's candle-pattern signals "disappear"? The dashboard shows today only; on a weekend it's empty.
 - GEX / options terms (gamma exposure, call/put walls, gamma flip, max pain, debit/credit spreads, iron condor) were
   explained for a Reddit post; a GEX page was proposed (Alpaca has gamma and open interest for SPY/QQQ, not SPXW;

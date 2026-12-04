@@ -15,7 +15,12 @@ and Retest marks, can carry alerts, and the position guard watches them. A line 
 (higher low) until a candle closes through it; from then on it stays as it was, so its break stays on the chart, and its
 first point is used up: the next line starts from a later swing point (no fans of lines from one point). The newest 3
 on each side are kept, none older than 6 hours. A line you move or delete is yours: it's never redrawn or put back, nor
-another from the same first point. Information only: nothing here places an order."""
+another from the same first point. Information only: nothing here places an order.
+
+The same rules run on 5-minute, 1-hour and 4-hour candles of the regular session (9:30-16:00, as the Regular hours chart
+shows them), with lengths in candles (FRAMES). Their lines move on one step per candle (a candle clock, "rth:60":
+trendlines.candle_clock), so on that chart they're straight and solid, nights and the short last candle included. The
+Charts tab shows each keeper's lines on charts of its own interval only."""
 
 from __future__ import annotations
 
@@ -28,9 +33,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .features import Bar
-from .trendlines import Drawings, market_clock, swings
+from .trendlines import SESSIONS, Drawings, candle_clock, market_clock, swings
 
-PREFIX = "auto1m-"  # the 1-minute keeper's ids; the hourly ones are "auto1h-", "auto4h-" (FRAMES)
+PREFIX = "auto1m-"  # the 1-minute keeper's ids; the others' are "auto5m-", "auto1h-", "auto4h-" (FRAMES)
 WINDOW = 180  # candles looked at: the last three hours of 1-minute candles
 SWING = 3  # candles each side of a swing point
 MIN_GAP = 8  # minutes at least between a line's two points
@@ -39,15 +44,17 @@ TOUCH_ATR = 0.15  # a swing point this close to the line (in average candle rang
 KEEP = 3  # lines kept on each side
 MAX_AGE = timedelta(hours=6)
 # a broken line stays on the chart this long after the candle that closed through it, so its break and retest can be
-# seen, then goes (1-minute lines only; the 1h and 4h ones keep the rules above)
+# seen, then goes (1-minute lines only; the 5m, 1h and 4h ones keep the rules above)
 BROKEN_FOR = {"1m": timedelta(minutes=30)}
 COLORS = {"down": "#e040fb", "up": "#00bcd4"}
 CLOCK = "24h"
-# the keeper's timeframes: label -> (candle minutes, clock). The 1-minute one runs every minute around the clock; the 1h
-# and 4h ones run as each such candle closes, on extended-hours candles (4:00-20:00), so their lines span days and
-# nights don't count. Lengths scale with the candle: a leg of at most 45 candles, points at least 8 candles apart,
-# lines dropped after 360 candles.
-FRAMES = {"1m": (1, "24h"), "1h": (60, "ext"), "4h": (240, "ext")}
+# the keeper's timeframes: label -> (candle minutes, clock). The 1-minute one runs every minute around the clock. The 5m,
+# 1h and 4h ones run as each such candle closes, on regular-hours candles lined up from 9:30 (the Regular hours chart's:
+# 1h 9:30 ... 15:30, 4h 9:30 and 13:30), on a candle clock: one step a candle, so a line spans days and is straight on
+# that chart. (Until 2026-11-30 the 1h and 4h ones ran on extended-hours candles, whose lines broke into pieces at each
+# night on a Regular hours chart.) Lengths scale with the candle: a leg of at most 45 candles, points at least 8 candles
+# apart, lines dropped after 360 candles' worth of time.
+FRAMES = {"1m": (1, "24h"), "5m": (5, "rth:5"), "1h": (60, "rth:60"), "4h": (240, "rth:240")}
 
 
 def is_keeper_id(did: str) -> bool:
@@ -114,9 +121,13 @@ def current_lines(bars: list[Bar], used: dict[str, set[int]] | None = None, step
     return out
 
 
+def _when(t: datetime, tf: str) -> str:
+    return f"{t:%H:%M}" if tf == "1m" else f"{t:%b %-d %H:%M}"
+
+
 def _drawing(fit: Fit, did: str, tz, tf: str = "1m", clock: str = CLOCK) -> dict:
     word = "down" if fit.side == "down" else "up"
-    when = f"{fit.a.t.astimezone(tz):%H:%M}" if tf == "1m" else f"{fit.a.t.astimezone(tz):%b %-d %H:%M}"
+    when = _when(fit.a.t.astimezone(tz), tf)
     return {"id": did, "kind": "trend", "t1": int(fit.a.t.timestamp()), "p1": round(fit.pa, 2),
             "t2": int(fit.b.t.timestamp()), "p2": round(fit.pb, 2), "clock": clock, "extend": True,
             "name": f"{tf} {word} line from {when} ({fit.touches} touches)", "color": COLORS[fit.side], "tf": tf}
@@ -200,17 +211,33 @@ class LineKeeper:
         tmp.write_text(json.dumps(state, indent=1))
         os.replace(tmp, self.path)
 
+    def _end(self, b: Bar) -> datetime:
+        """When a candle closes: its interval on, or the session's close for a regular-hours one cut short (15:30 1h)."""
+        end = b.t + timedelta(minutes=self.step)
+        cc = candle_clock(self.clock)
+        if cc:
+            end = min(end, datetime.combine(b.t.date(), SESSIONS[cc[0]][1], tzinfo=b.t.tzinfo))
+        return end
+
     def run(self, symbol: str, bars: list[Bar], tz, now: datetime) -> list[str]:
         """One pass on a symbol's candles of this keeper's timeframe. Returns what changed, in words."""
-        bars = [b for b in bars if b.t + timedelta(minutes=self.step, seconds=20) <= now]  # settled closes only
+        bars = [b for b in bars if self._end(b) + timedelta(seconds=20) <= now]  # settled closes only
         said: list[str] = []
         key = symbol if self.tf == "1m" else f"{symbol}|{self.tf}"  # each timeframe keeps its own state
         with lock:
             state = self.load()
-            mine: dict = state.setdefault(key, {}).setdefault("lines", {})  # id -> {"side", "at": coords we wrote}
-            gone: list = state[key].setdefault("gone", [])  # ids of lines you deleted or moved
             drawn = self.drawings.get(symbol)
             by_id = {d["id"]: dict(d) for d in drawn}  # copies: `drawn` stays as saved, to see what changed
+            if state.get(key, {}).get("clock", CLOCK if self.tf == "1m" else "ext") != self.clock:
+                # drawn on another clock (the 1h and 4h keepers' extended-hours lines before 2026-11-30): its own lines
+                # go and it starts again; lines you moved are yours and stay
+                for did, m in state.get(key, {}).get("lines", {}).items():
+                    if did in by_id and _coords(by_id[did]) == m.get("at"):
+                        by_id.pop(did)
+                state[key] = {}
+            state.setdefault(key, {})["clock"] = self.clock
+            mine: dict = state[key].setdefault("lines", {})  # id -> {"side", "at": coords we wrote}
+            gone: list = state[key].setdefault("gone", [])  # ids of lines you deleted or moved
             # what you did to them since: deleted ones stay deleted, moved ones are yours; either way their first point
             # starts no other line
             for did in list(mine):
@@ -220,8 +247,17 @@ class LineKeeper:
             # first points used up, kept for 6 hours: those of lines that broke, and of lines you deleted
             kept_used = state[key].setdefault("used", {"down": [], "up": []})
             for did, m in mine.items():
-                if _closed_through(by_id[did], m["side"], bars, tz) and int(by_id[did]["t1"]) not in kept_used[m["side"]]:
+                x = _break(by_id[did], m["side"], bars, tz)
+                if x is None:
+                    continue
+                if int(by_id[did]["t1"]) not in kept_used[m["side"]]:
                     kept_used[m["side"]].append(int(by_id[did]["t1"]))
+                # said on the line itself: when it broke (the chart draws it solid to that candle, faded after it,
+                # so a broken line isn't taken for one still holding), and in its name
+                if by_id[did].get("broke") is None:
+                    by_id[did]["broke"] = int(x.t.timestamp())
+                    by_id[did]["name"] = f"{by_id[did]['name']}, broke {_when(x.t.astimezone(tz), self.tf)}"
+                    said.append(f"{symbol}: {by_id[did]['name']}")
             for side in kept_used:
                 kept_used[side] = [t for t in kept_used[side] if now.timestamp() - t < MAX_AGE.total_seconds() * 2 * self.step]
             used = {side: set(ts) for side, ts in kept_used.items()}

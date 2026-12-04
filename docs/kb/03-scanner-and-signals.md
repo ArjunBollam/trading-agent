@@ -83,7 +83,7 @@ real use needs `orderflow.feed: sip` (paid). `paperbot orderflow SPY --date ... 
 ## The signal audit (`paperbot audit --live`, `signal_audit.py`, `claims.py`)
 
 Separate read-only process (launchd `com.paperbot.audit`), once a minute while the scanner's sessions run. For every
-signal (the scanner's, its live crosses, and the QQE/S/R/Squeeze/SMC labels on 1m and 5m charts):
+signal (the scanner's, its live crosses, and the QQE/S/R/Squeeze/SMC and candle-pattern labels on 1m and 5m charts):
 1. **Is it right?** Re-derived from freshly downloaded candles cut at the signal's candle, from its textbook definition,
    without the code that made it (`claims.py`). Missed signals and labels that disappear are reported too.
 2. **Does a second source agree?** 16 minutes later on Alpaca's full-market (SIP) candles.
@@ -91,6 +91,10 @@ signal (the scanner's, its live crosses, and the QQE/S/R/Squeeze/SMC labels on 1
 Results: Audit tab, chart tooltips, `logs/audit/<date>.json`, `logs/audit_state.json`; a wrong signal alerts the phone
 (≤ 10/day). Rule from the owner: every label must be literally true of its candle (a level "tested" must have been
 reached), and new indicators get a check in `claims.py`.
+Candle-pattern labels (`cdl`) are worked out with the chart's own code (`formations.candles_by_bar`, the same 30-candle
+window) on the audit's candles. Each label is checked once by `signal_audit.candle_faults` → `claims.faults`. A label
+that no longer comes out is "changed". The second source and "what came next" work as for the other labels. A new
+candle pattern needs a shape in `claims._bullish_shapes` (or `_plain_shapes`, `_UPSIDE_DOWN`), or the test fails.
 
 ## The morning report (`outlook.py`)
 

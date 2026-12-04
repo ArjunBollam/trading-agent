@@ -1,7 +1,7 @@
 """`paperbot audit`: a monitor that checks every signal the scanner and the charts show, while the market runs.
 
 It is a separate process and only reads. For each signal (the scanner's own, its live level crosses, and the QQE, S/R,
-Squeeze and Smart Money labels on the 5-minute and the 1-minute charts) it answers three questions:
+Squeeze, Smart Money and candlestick-pattern labels on the 5-minute and the 1-minute charts) it answers three questions:
 
 1. Is it right? Worked out again from freshly downloaded candles, cut at the signal's candle so nothing later can leak in,
    and checked from its textbook definition (claims.py) with none of the code that made it. The other way round too: a
@@ -25,6 +25,7 @@ from pathlib import Path
 from . import claims
 from .config import Config, ScanConfig
 from .features import Bar, regular
+from .formations import CANDLE_WINDOW, CANDLES, candles_by_bar
 from .journal import Journal
 from .overlays import level_breaks, squeeze
 from .patterns import LABELS, analyze
@@ -37,7 +38,8 @@ FLAT_PCT = 0.02  # a move smaller than this is no move
 SECOND_AFTER = timedelta(minutes=16)  # Alpaca's free plan has the full market 15 minutes late
 ALERTS_PER_DAY = 10
 BAD = ("wrong", "missed", "vanished")
-SOURCES = {"scan": "Scanner", "live": "Live cross", "qqe": "QQE", "sr": "S/R", "sqz": "Squeeze", "smc": "Smart Money"}
+SOURCES = {"scan": "Scanner", "live": "Live cross", "qqe": "QQE", "sr": "S/R", "sqz": "Squeeze", "smc": "Smart Money",
+           "cdl": "Candle patterns"}
 
 
 class AlpacaBars:
@@ -108,9 +110,10 @@ def last_sessions(bars: list[Bar], n: int = 3) -> list[Bar]:
     return [b for b in bars if b.t.date() in keep]
 
 
-def labels_on(bars: list[Bar], sc: ScanConfig) -> dict[str, dict[tuple, dict]]:
-    """Every label the charts' own code puts on these candles: {indicator: {(start, side, kind): facts}}."""
-    out: dict[str, dict[tuple, dict]] = {k: {} for k in ("qqe", "sr", "sqz", "smc")}
+def labels_on(bars: list[Bar], sc: ScanConfig, memo: dict | None = None) -> dict[str, dict[tuple, dict]]:
+    """Every label the charts' own code puts on these candles: {indicator: {(start, side, kind): facts}}. The candlestick
+    patterns ("cdl") are the Charts tab's, worked out as chartdata.candle_marks does (`memo` as candles_by_bar's)."""
+    out: dict[str, dict[tuple, dict]] = {k: {} for k in ("qqe", "sr", "sqz", "smc", "cdl")}
 
     def t(i: int) -> int:
         return int(bars[i].t.timestamp())
@@ -124,7 +127,16 @@ def labels_on(bars: list[Bar], sc: ScanConfig) -> dict[str, dict[tuple, dict]]:
     for x in smart_money(bars, sc.smc_swing).structures:
         out["smc"][(t(x.index), x.side, f"{'internal' if x.internal else 'swing'} {x.kind}")] = {
             "level": x.level, "pivot": x.pivot, "index": x.index, "internal": x.internal}
+    for i, kind, side, detail in candles_by_bar(bars, sc, memo=memo):
+        out["cdl"][(t(i), "long" if side == "buy" else "short", kind)] = {"index": i, "text": detail}
     return out
+
+
+def candle_faults(bars: list[Bar], i: int, kind: str, side: str, text: str, sc: ScanConfig) -> list[str] | None:
+    """What doesn't hold about a candlestick-pattern label on candle i, from claims.py's textbook shapes, judged on the same
+    candles the chart judged it on (that one and the CANDLE_WINDOW - 1 before it). None: no check for that name."""
+    window = bars[max(0, i + 1 - CANDLE_WINDOW):i + 1]
+    return claims.faults(kind, "buy" if side == "long" else "sell", window[-1].c, text, None, window, window[-1].t.date(), sc)
 
 
 def long_way(bars: list[Bar], sc: ScanConfig) -> dict[str, set[tuple]]:
@@ -181,6 +193,7 @@ class Audit:
         self.errors: dict[str, str] = {}
         self.again: dict[tuple, list] = {}  # (source, symbol, candle) -> analyze's signals on it
         self.worked: dict[tuple, tuple] = {}  # (candle size, symbol) -> the labels its candles call for
+        self.candle_memo: dict[tuple, dict] = {}  # (candle size, symbol) -> candles_by_bar's memo
         self.second_at: datetime | None = None
         self.pending_missed: dict[str, int] = {}
 
@@ -413,7 +426,7 @@ class Audit:
             here = page_labels(view)
             stamp = (len(bars), bars[-1] if bars else None, sc.model_dump_json())
             if self.worked.get((tf, sym), (None,))[0] != stamp:  # worked out again only when there's a new candle
-                self.worked[(tf, sym)] = (stamp, labels_on(bars, sc), long_way(bars, sc))
+                self.worked[(tf, sym)] = (stamp, labels_on(bars, sc, self.candle_memo.setdefault((tf, sym), {})), long_way(bars, sc))
             _, own, other = self.worked[(tf, sym)]
             index = {int(b.t.timestamp()): i for i, b in enumerate(bars)}
             for source, shown in here.items():
@@ -443,12 +456,34 @@ class Audit:
                             r["verdict"], r["faults"] = "vanished", ["it was on the chart and has disappeared"]
                     else:
                         r["gone"] = 0
+            self._candle_labels(tf, sym, bars, own["cdl"], first, sc, now)
             blocks = []
             for x in (view.get("smc") or {}).get("blocks") or []:
                 if x["from"] in index:
                     blocks += claims.zone_faults(bars, index[x["from"]], x["top"], x["bottom"], x["side"])
             if blocks:
                 self.zones[f"{sym} {tf}m"] = blocks
+
+    def _candle_labels(self, tf: int, sym: str, bars: list[Bar], found: dict, first: float, sc: ScanConfig, now: datetime) -> None:
+        """Today's candlestick-pattern labels on this chart (the Charts tab's Candle patterns switch), each checked against
+        the textbook shape its name stands for. One that no longer comes out on the candles as they are now has changed."""
+        for (t, side, kind), facts in found.items():
+            key = f"{tf}|{sym}|cdl|{kind}|{side}|{t}"
+            if t < first or key in self.records:
+                continue
+            r = self._add(key, now, source="cdl", tf=tf, symbol=sym, kind=kind, side="buy" if side == "long" else "sell", price=None,
+                          name=CANDLES.get(kind, (kind,))[0], t=t, label=[t, side, kind],
+                          time=datetime.fromtimestamp(t, now.tzinfo).isoformat(), level=None, detail=facts["text"])
+            r["close"], r["how"] = bars[facts["index"]].c, "both"
+            f = candle_faults(bars, facts["index"], kind, side, facts["text"], sc)
+            hard = [x for x in f or [] if not x.startswith(claims.WORDING)]
+            r["verdict"], r["faults"] = (("unknown", ["no textbook check for this name"]) if f is None else ("wrong", hard) if hard else
+                                         ("wording", [x.removeprefix(claims.WORDING) for x in f]) if f else ("ok", []))
+        index = {int(b.t.timestamp()) for b in bars}
+        for r in self.records.values():
+            if r["source"] == "cdl" and r["tf"] == tf and r["symbol"] == sym and r["verdict"] == "ok" and r["t"] in index:
+                if (r["t"], r["label"][1], r["kind"]) not in found:
+                    r["verdict"], r["faults"] = "changed", ["it doesn't come out again on the candles as they are now"]
 
     def _check_label(self, r: dict, label: tuple, bars: list[Bar], index: dict, own: dict, other: set | None, sc: ScanConfig) -> None:
         i = index[label[0]]

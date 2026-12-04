@@ -46,9 +46,35 @@ def session_seconds(clock: str) -> int:
     return (b.hour * 60 + b.minute - a.hour * 60 - a.minute) * 60
 
 
+_CANDLE_CLOCK = re.compile(r"^(rth|ext):(\d{1,3})$")
+
+
+def candle_clock(clock: str) -> tuple[str, int] | None:
+    """A candle clock, "rth:60" say: (session, candle minutes), or None for a plain clock. On it a line moves on by the
+    same amount every candle of that interval and session, the way TradingView draws a line, so it's straight on that
+    chart even where its candles differ in length (a regular-hours 1h chart's 15:30 candle is half an hour, a 4h chart's
+    13:30 one two and a half hours: on the time clock the line bent at each). Used by the 5m, 1h and 4h line keepers."""
+    m = _CANDLE_CLOCK.match(str(clock))
+    return (m.group(1), int(m.group(2))) if m and int(m.group(2)) > 0 else None
+
+
+def valid_clock(clock) -> bool:
+    return clock in CLOCKS or candle_clock(clock) is not None
+
+
 def market_clock(t: datetime, clock: str = "ext") -> float:
     """Seconds of session time from a fixed Monday to `t` (market time): every weekday adds one session; nights,
-    weekends and market holidays add nothing."""
+    weekends and market holidays add nothing. On a candle clock ("rth:60", candle_clock) every candle of that interval
+    counts as its full length (60 minutes), the session's shorter last one too, and runs evenly through it."""
+    cc = candle_clock(clock)
+    if cc:
+        session, minutes = cc
+        size, base = session_seconds(session), market_clock(t, session)
+        day, into = divmod(base, size)
+        step = minutes * 60
+        k = min(into // step, math.ceil(size / step) - 1)  # the candle it's in; the last one may be shorter
+        length = min(step, size - k * step)
+        return day * math.ceil(size / step) * step + k * step + (into - k * step) * step / length
     raw = _raw_clock(t, clock)
     if clock not in _HOLIDAY_STARTS:
         if clock == "24h":  # a holiday's 24-hour window: from 20:00 the evening before
@@ -139,9 +165,9 @@ def line_from_json(d: dict, tz) -> Line:
         raise ValueError("a drawing's prices must be above zero")
     if kind == "trend" and t2 < t1:
         t1, p1, t2, p2 = t2, p2, t1, p1
-    clock = d.get("clock") if d.get("clock") in CLOCKS else "ext"
+    clock = d.get("clock") if valid_clock(d.get("clock")) else "ext"
     return Line(str(d.get("id") or secrets.token_hex(4))[:24], kind, t1, p1, t2, p2, clock, bool(d.get("extend", True)),
-                str(d.get("name") or "")[:60])
+                str(d.get("name") or "")[:80])
 
 
 def _atr(bars: list[Bar], n: int = 14) -> list[float | None]:
@@ -352,6 +378,9 @@ class Drawings:
             clean.append({"id": line.id, "kind": line.kind, "t1": int(line.t1.timestamp()), "p1": round(line.p1, 6),
                           "t2": int(line.t2.timestamp()), "p2": round(line.p2, 6), "clock": line.clock, "extend": line.extend,
                           "name": line.name, "color": color, "tf": tf})
+            broke = d.get("broke")  # a keeper line's break: the candle that closed through it (epoch seconds)
+            if isinstance(broke, (int, float)) and not isinstance(broke, bool) and broke >= clean[-1]["t2"]:
+                clean[-1]["broke"] = int(broke)
         data = self.load()
         if clean:
             data[symbol] = clean

@@ -1254,6 +1254,15 @@ loaders.charts = ctStart;
 
 const CTD_SESSIONS = { ext: [4 * 3600, 20 * 3600], rth: [9.5 * 3600, 16 * 3600], "24h": [0, 24 * 3600] };
 const CTD_EPOCH_DAY = Date.UTC(1970, 0, 5) / 86400000; // a Monday
+// a candle clock, "rth:60": [session, candle seconds], or null (trendlines.py candle_clock). A line on it moves on one
+// step a candle of that interval and session, the session's shorter last candle too (a regular-hours 1h chart's 15:30),
+// so it's straight on that chart; the 5m, 1h and 4h line keepers draw on these
+function ctdCandleClock(mode) {
+  const m = /^(rth|ext):(\d{1,3})$/.exec(String(mode));
+  return m && +m[2] > 0 ? [m[1], +m[2] * 60] : null;
+}
+// the session a clock runs in: "rth:60" runs in "rth"
+const ctdSessionOf = (mode) => ctdCandleClock(mode)?.[0] || mode;
 const ctdOffsets = new Map(); // hour -> the ET offset from UTC, in seconds
 const ctdEtFmt = new Intl.DateTimeFormat("en-US", { timeZone: ET, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
   hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -1273,6 +1282,13 @@ function ctdOffset(t) {
 // seconds of session time from a fixed Monday to t: nights, weekends and market holidays add nothing
 // (trendlines.py market_clock; the holidays come with each chart)
 function ctdClock(t, mode = "ext") {
+  const cc = ctdCandleClock(mode);
+  if (cc) { // trendlines.py market_clock on a candle clock
+    const [session, step] = cc, size = CTD_SESSIONS[session][1] - CTD_SESSIONS[session][0], per = Math.ceil(size / step);
+    const base = ctdClock(t, session), day = Math.floor(base / size), into = base - day * size;
+    const k = Math.min(Math.floor(into / step), per - 1), length = Math.min(step, size - k * step);
+    return day * per * step + k * step + ((into - k * step) * step) / length;
+  }
   let raw = ctdRaw(t + ctdOffset(t), mode);
   const starts = ctdHolidayStarts(mode), len = mode === "24h" ? 86400 : CTD_SESSIONS[mode][1] - CTD_SESSIONS[mode][0];
   let lo = 0, hi = starts.length;
@@ -1324,7 +1340,9 @@ function ctdStep(v, mode) {
   if (v.steps[mode]) return v.steps[mode];
   const clk = ctdClocks(v, mode), n = clk.length, k = Math.min(n - 1, 50);
   const avg = k > 0 ? (clk[n - 1] - clk[n - 1 - k]) / k : 0;
-  const d = v.data, len = CTD_SESSIONS[mode][1] - CTD_SESSIONS[mode][0];
+  const d = v.data, sess = CTD_SESSIONS[ctdSessionOf(mode)], len = sess[1] - sess[0];
+  const cc = ctdCandleClock(mode);
+  if (cc) return (v.steps[mode] = cc[1]); // one step a candle, past either end too
   v.steps[mode] = avg > 0 ? avg : d.seconds || (/W$/.test(d.tf) ? 5 * len : /M$/.test(d.tf) ? 21 * len : len);
   return v.steps[mode];
 }
@@ -1351,6 +1369,7 @@ function ctdEdgeTime(v, k) {
 // how far the clock moves in one candle just past an end (0 when the line's clock stands still then, as a regular-hours
 // line's does after 16:00), or null where ctdEdgeTime doesn't apply
 function ctdEdgeStep(v, mode, right) {
+  if (ctdCandleClock(mode)) return null; // ctdStep: one candle a candle
   const n = v.data.bars.length;
   const a = ctdEdgeTime(v, right ? n - 1 : -1), b = ctdEdgeTime(v, right ? n : 0);
   return a == null || b == null ? null : ctdClock(b, mode) - ctdClock(a, mode);
@@ -1371,7 +1390,7 @@ function ctdLogical(v, c, mode) {
 function ctdClockAt(v, k, mode) {
   const clk = ctdClocks(v, mode), n = clk.length;
   if (k <= 0 || k >= n - 1) {
-    const t = ctdEdgeTime(v, k); // the candle that would be there
+    const t = ctdCandleClock(mode) ? null : ctdEdgeTime(v, k); // the candle that would be there
     if (t != null) return ctdClock(t, mode);
     const step = ctdStep(v, mode);
     return k <= 0 ? clk[0] + k * step : clk[n - 1] + (k - n + 1) * step;
@@ -1392,7 +1411,7 @@ function ctdLabel(line) {
 }
 
 // a line's points on screen, across the visible candles; `end` (a candle) stops it there
-function ctdPath(v, line, end = null) {
+function ctdPath(v, line, end = null, start = null) {
   const ts = v.chart.timeScale(), r = ts.getVisibleLogicalRange();
   if (!r || !v.data?.bars.length) return [];
   const mode = line.clock || "ext";
@@ -1401,6 +1420,7 @@ function ctdPath(v, line, end = null) {
   if (line.kind !== "hline") a = ctdLogical(v, ctdClock(line.t1, mode), mode);
   if (line.kind === "trend" && !line.extend) z = ctdLogical(v, ctdClock(line.t2, mode), mode);
   if (end != null) z = Math.min(z, end);
+  if (start != null && a != null) a = Math.max(a, start);
   let from = Math.max(a, left), to = Math.min(z, right);
   if (a == null || !(to >= from)) return [];
   const gap = line.kind === "trend" ? ctdGaps(v, mode) : () => false;
@@ -1433,7 +1453,7 @@ const ctdChartClock = (v) => (v.data.session === "24h" ? "24h" : v.panel.ext ? "
 // on a 24-hour chart, a regular-hours one before 9:30 and after 16:00), where it would run flat
 function ctdGaps(v, mode) {
   const d = v.data, here = ctdChartClock(v);
-  if (mode === here || !d.intraday || d.synthetic) return () => false;
+  if (ctdSessionOf(mode) === here || !d.intraday || d.synthetic) return () => false;
   const lc = ctdClocks(v, mode), hc = ctdClocks(v, here), n = lc.length;
   const tol = Math.max(2 * (d.seconds || ctdSeconds(d.tf) || 60), 600);
   return (i) => {
@@ -1460,11 +1480,16 @@ function ctdSeconds(tf) {
   return Number(m[1]) * { s: 1, m: 60, h: 3600, D: 86400, W: 604800, M: 2592000 }[m[2]];
 }
 
-// a trend line drawn on a short interval isn't shown on one more than 15 times longer (a 5-minute line across a 4-hour
-// chart says nothing); horizontal lines show everywhere
+// the line keeper's lines (paperbot/linekeeper.py: "auto1m-", "auto5m-", "auto1h-", "auto4h-")
+const ctdIsKeeper = (line) => /^auto\d+[mh]-/.test(String(line.id));
+
+// a line keeper's line shows on charts of its own interval only (the 1h lines on 1h, the 5m ones on 5m): each interval
+// has its own. A trend line you drew on a short interval isn't shown on one more than 15 times longer (a 5-minute line
+// across a 4-hour chart says nothing); horizontal lines show everywhere
 function ctdHidden(v, line) {
   if (line.kind !== "trend" || !line.tf) return false;
   const here = v.data.seconds || ctdSeconds(v.data.tf), drawn = ctdSeconds(line.tf);
+  if (ctdIsKeeper(line)) return here !== drawn;
   return here > 0 && drawn > 0 && here > 15 * drawn; // a 1-minute line still shows on 5m and 15m
 }
 
@@ -1473,7 +1498,7 @@ function ctdHidden(v, line) {
 function ctdOtherSession(v, line) {
   const d = v.data;
   if (line.kind !== "trend" || !d.intraday) return false;
-  return (line.clock || "ext") !== ctdChartClock(v);
+  return ctdSessionOf(line.clock || "ext") !== ctdChartClock(v);
 }
 
 const CTD_SESSION_NAMES = { "24h": "24 hours", ext: "Extended 4:00–20:00", rth: "Regular hours" };
@@ -1495,8 +1520,8 @@ function ctdCrosses(v, l) {
 
 function ctdLineNotes(v) {
   const lines = ctdLines(v.panel.symbol).filter((l) => l.kind === "trend");
-  const hidden = lines.filter((l) => ctdHidden(v, l)).length;
-  const other = [...new Set(lines.filter((l) => !ctdHidden(v, l) && ctdCrosses(v, l)).map((l) => l.clock || "ext"))];
+  const hidden = lines.filter((l) => !ctdIsKeeper(l) && ctdHidden(v, l)).length;
+  const other = [...new Set(lines.filter((l) => !ctdHidden(v, l) && ctdCrosses(v, l)).map((l) => ctdSessionOf(l.clock || "ext")))];
   const out = [];
   if (hidden) out.push(`${hidden} trend line${hidden === 1 ? "" : "s"} drawn on a much shorter interval ${hidden === 1 ? "isn't" : "aren't"} shown here`);
   if (other.length) out.push(`Dashed lines were drawn on ${other.map((c) => `"${CTD_SESSION_NAMES[c]}"`).join(" or ")} whose hours differ from this chart's: they break where the two differ (the nights). Pick that session to see them in one piece`);
@@ -1545,11 +1570,18 @@ class CtDrawings {
       v.paths = new Map();
       for (const line of ctdLines(p.symbol)) {
         if (ctdHidden(v, line)) continue;
-        const pts = ctdPath(v, line);
-        v.paths.set(line.id, pts);
+        // a keeper line a candle closed through: as it was up to that candle, faded and dashed after it (kept a while
+        // so its retest can be seen), so it isn't taken for a line price is still holding
+        const mode = line.clock || "ext";
+        const cut = line.broke != null ? ctdLogical(v, ctdClock(line.broke, mode), mode) : null;
+        const pts = ctdPath(v, line, cut);
+        const after = cut != null ? ctdPath(v, line, null, cut) : [];
+        v.paths.set(line.id, after.length ? [...pts, null, ...after] : pts);
         const on = CT.sel?.sym === p.symbol && CT.sel.id === line.id;
         // solid; dashed only for a line that breaks over a night on this chart (its hours differ from the chart's)
         stroke(pts, line.color || "#2962ff", on ? 2.5 : 1.5, ctdCrosses(v, line) ? [6, 4] : null);
+        if (after.length) { ctx.globalAlpha = 0.45; stroke(after, line.color || "#2962ff", on ? 2 : 1, [4, 4]); ctx.globalAlpha = 1; }
+        const tipPts = after.length ? after : pts;
         if (on) {
           for (const w of line.kind === "trend" ? [1, 2] : [1]) {
             const q = ctdAnchor(v, line, w);
@@ -1558,8 +1590,8 @@ class CtDrawings {
             ctx.beginPath(); ctx.arc(q[0], q[1], 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
           }
         }
-        if (line.name && pts.length) { // at the line's right end, as TradingView labels a line
-          const [x, y] = pts.at(-1);
+        if (line.name && tipPts.length) { // at the line's right end, as TradingView labels a line
+          const [x, y] = tipPts.at(-1);
           ctx.fillStyle = line.color || "#2962ff"; ctx.textAlign = "right";
           ctx.fillText(line.name, Math.max(x - 6, ctx.measureText(line.name).width + 4), y - 4);
         }
@@ -1729,6 +1761,7 @@ function ctdMove(e) {
   if (!line) return;
   const bars = v.data.bars, n = bars.length;
   const timeAt = (k) => bars[Math.max(0, Math.min(n - 1, k))][7];
+  delete line.broke; // moved: yours now, and the keeper's break was for where it drew it
   if (g.part === "p1") Object.assign(line, { t1: pt.t, p1: pt.p });
   else if (g.part === "p2") Object.assign(line, { t2: pt.t, p2: pt.p });
   else {
@@ -1778,7 +1811,7 @@ function ctdStageLabels(v, byTime) {
   const out = [];
   for (const [id, stages] of Object.entries(d.line_stages)) {
     const line = names.get(id);
-    if (!line) continue;
+    if (!line || ctdHidden(v, line)) continue; // no marks for a line this chart doesn't show
     for (const s of stages) {
       if (!byTime.has(s.x)) continue;
       const up = s.side === "up";

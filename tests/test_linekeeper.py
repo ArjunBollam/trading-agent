@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from paperbot.features import Bar
-from paperbot.linekeeper import PREFIX, LineKeeper, _parse_id, current_lines, line_id, merge_page_save
+from paperbot.linekeeper import PREFIX, LineKeeper, _break, _parse_id, current_lines, line_id, merge_page_save
 from paperbot.trendlines import Drawings
 
 from test_chartdata import FakeMarket, web  # noqa: F401 - the web fixture
@@ -77,10 +77,14 @@ def test_the_keeper_draws_redraws_and_leaves_a_broken_line_as_it_was(tmp_path):
     said = k.run("SPY", path(more), TZ, at(35))
     again = next(d for d in store.get("SPY") if d["id"] == down["id"])
     assert said == ["SPY: redrew 1m down line from 10:05 (3 touches)"] and again["t2"] == int((T0 + timedelta(minutes=29)).timestamp())
-    # closes back over it: it stays as it was (its break stays on the chart), and 10:05 can't start another line
+    # closes back over it: it stays where it was (its break stays on the chart), marked broken at that candle, and 10:05
+    # can't start another line
     broke = more + [(40, 102.5)]
     k.run("SPY", path(broke), TZ, at(41))
-    assert next(d for d in store.get("SPY") if d["id"] == down["id"]) == again
+    after = next(d for d in store.get("SPY") if d["id"] == down["id"])
+    x = _break(again, "down", path(broke), TZ)
+    assert {k: v for k, v in after.items() if k not in ("broke", "name")} == {k: v for k, v in again.items() if k != "name"}
+    assert after["broke"] == int(x.t.timestamp()) and after["name"] == f"{again['name']}, broke {x.t:%H:%M}"
     assert int((T0 + timedelta(minutes=5)).timestamp()) in k.load()["SPY"]["used"]["down"]
 
 
@@ -133,43 +137,80 @@ def test_the_drawings_endpoint_merges_a_stale_page(web):  # noqa: F811
     assert r.json()["drawings"][0]["p2"] == 101.05
 
 
+DAYS = [datetime(2026, 11, d, tzinfo=TZ) for d in (23, 24, 25, 27, 30)] + [datetime(2026, 12, d, tzinfo=TZ) for d in (1, 2, 3, 4)]
+
+
 def hourly(points: list[tuple[int, float]]) -> list[Bar]:
-    """The same shapes on 1-hour candles of extended hours (4:00-20:00): candle k is the k-th trading hour from Monday
-    Nov 23 4:00, so nights don't count, as on the chart."""
+    """The same shapes on 1-hour candles of the regular session, as the Regular hours chart has them: 9:30, 10:30 ...
+    15:30 (half an hour), 7 a day, Thanksgiving (Nov 26) skipped."""
     one = path(points)
     out = []
     for k, b in enumerate(one):
-        day, hour = divmod(k, 16)
-        t = datetime(2026, 11, 23 + day, 4, tzinfo=TZ) + timedelta(hours=hour)
+        day, hour = divmod(k, 7)
+        t = DAYS[day] + timedelta(hours=9 + hour, minutes=30)
         out.append(Bar(t, b.o, b.h, b.l, b.c, b.v))
     return out
 
 
 def test_the_1h_and_4h_keepers_draw_their_own_lines(tmp_path):
-    """The same rules on 1-hour candles (a leg of at most 45 candles, points 8 or more apart, nights not counted):
-    a line through the top and the lower high, saved as auto1h-..., on the extended-hours clock. The 1-minute
-    keeper's lines and state are left alone."""
+    """The same rules on regular-hours 1-hour candles (a leg of at most 45 candles, points 8 or more apart), on a candle
+    clock: a line through the top and the lower high, saved as auto1h-..., that moves on the same amount every candle,
+    the short 15:30 one, nights and the holiday included (straight on the chart). The 1-minute keeper's lines and state
+    are left alone."""
     from paperbot.linekeeper import is_keeper_id
+    from paperbot.trendlines import line_from_json
 
     bars = hourly(FALLING)
-    down = current_lines(bars, None, 60, "ext")["down"]
-    assert (down.a.t, down.b.t) == (bars[5].t, bars[17].t) and bars[17].t.date() > bars[5].t.date()  # across a night
+    down = current_lines(bars, None, 60, "rth:60")["down"]
+    assert (down.a.t, down.b.t) == (bars[5].t, bars[17].t) and bars[17].t.date() > bars[5].t.date()  # across nights
     store = Drawings(tmp_path / "drawings.json")
     store.save("SPY", [{"id": "mine", "kind": "hline", "t1": 0, "p1": 99.0}], TZ)
     k1 = LineKeeper(tmp_path, "1h")
     said = k1.run("SPY", bars, TZ, bars[-1].t + timedelta(hours=1, minutes=1))
     lines = {d["id"]: d for d in store.get("SPY")}
     hour = [d for d in lines.values() if d["id"].startswith("auto1h-d")]
-    assert said and len(hour) == 1 and hour[0]["clock"] == "ext" and hour[0]["tf"] == "1h" and hour[0]["name"].startswith("1h down line")
-    assert "mine" in lines and is_keeper_id(hour[0]["id"]) and is_keeper_id("auto4h-u1-2") and not is_keeper_id("mine")
+    assert said and len(hour) == 1 and hour[0]["clock"] == "rth:60" and hour[0]["tf"] == "1h" and hour[0]["name"].startswith("1h down line")
+    assert "mine" in lines and is_keeper_id(hour[0]["id"]) and is_keeper_id("auto4h-u1-2") and is_keeper_id("auto5m-d1-2")
+    assert not is_keeper_id("mine")
     assert "SPY|1h" in k1.load() and "SPY" not in k1.load()  # its own state, beside the 1-minute keeper's
+    # one step a candle: the same move from each candle to the next, through 15:30 (30 minutes), the nights and Nov 26
+    line = line_from_json(hour[0], TZ)
+    moves = {round(line.price_at(b.t) - line.price_at(a.t), 9) for a, b in zip(bars, bars[1:]) if a.t >= line.t1}
+    assert len(moves) == 1
     # a page that saved before it saw the new line doesn't remove it
     assert merge_page_save(store.get("SPY"), [lines["mine"]], {})[1]["id"] == hour[0]["id"]
 
 
-def test_a_broken_1m_line_goes_30_minutes_after_its_break(tmp_path):
-    from paperbot.linekeeper import _break
+def test_the_15_30_hour_candle_counts_once_the_session_closes(tmp_path):
+    k = LineKeeper(tmp_path, "1h")
+    last = DAYS[0] + timedelta(hours=15, minutes=30)
+    b = Bar(last, 1, 1, 1, 1, 1)
+    assert k._end(b) == DAYS[0] + timedelta(hours=16)  # not 16:30
+    assert LineKeeper(tmp_path, "5m").clock == "rth:5" and LineKeeper(tmp_path, "4h").clock == "rth:240"
 
+
+def test_lines_on_the_old_extended_hours_clock_are_redrawn_on_the_new_one(tmp_path):
+    """Until 2026-11-30 the 1h keeper drew on extended-hours candles: its own old lines go when it next runs; one you
+    moved stays yours."""
+    import json
+
+    store = Drawings(tmp_path / "drawings.json")
+    old = {"id": "auto1h-d1-2", "kind": "trend", "t1": int(DAYS[0].timestamp()) + 36000, "p1": 105.0,
+           "t2": int(DAYS[1].timestamp()) + 36000, "p2": 104.0, "clock": "ext", "extend": True, "tf": "1h", "name": "1h down line"}
+    moved = {**old, "id": "auto1h-d3-4", "p1": 106.0}
+    store.save("SPY", [old, moved], TZ)
+    at_ = lambda d: [int(d["t1"]), round(float(d["p1"]), 2), int(d["t2"]), round(float(d["p2"]), 2)]  # noqa: E731
+    (tmp_path / "linekeeper.json").write_text(json.dumps({"SPY|1h": {"lines": {
+        "auto1h-d1-2": {"side": "down", "at": at_(old)}, "auto1h-d3-4": {"side": "down", "at": [1, 1.0, 2, 2.0]}}}}))
+    bars = hourly(FALLING)
+    LineKeeper(tmp_path, "1h").run("SPY", bars, TZ, bars[-1].t + timedelta(hours=1, minutes=1))
+    ids = {d["id"]: d for d in store.get("SPY")}
+    assert "auto1h-d1-2" not in ids and "auto1h-d3-4" in ids
+    assert all(d["clock"] == "rth:60" for k, d in ids.items() if k != "auto1h-d3-4")
+    assert json.loads((tmp_path / "linekeeper.json").read_text())["SPY|1h"]["clock"] == "rth:60"
+
+
+def test_a_broken_1m_line_goes_30_minutes_after_its_break(tmp_path):
     k, store = LineKeeper(tmp_path), Drawings(tmp_path / "drawings.json")
     k.run("SPY", path(FALLING), TZ, at(25))
     down = next(d for d in store.get("SPY") if d["id"].startswith(PREFIX + "d"))
@@ -182,3 +223,21 @@ def test_a_broken_1m_line_goes_30_minutes_after_its_break(tmp_path):
     k.run("SPY", path(broke), TZ, closed + timedelta(minutes=30, seconds=30))
     assert not any(d["id"].startswith(PREFIX) for d in store.get("SPY"))  # gone, and its top starts no new line
     assert k.load()["SPY"]["lines"] == {}
+
+
+def test_a_broken_line_says_when_it_broke_once_and_the_page_keeps_it(tmp_path):
+    """Owner's screenshot, 2026-12-03: a 1m up line from 08:37 that broke at 09:23 (pre-market) still ran solid through
+    the Regular hours candles, looking like a line price was holding. Now it carries its break."""
+    k, store = LineKeeper(tmp_path), Drawings(tmp_path / "drawings.json")
+    k.run("SPY", path(FALLING), TZ, at(25))
+    broke = FALLING + [(30, 101.5)]
+    said = k.run("SPY", path(broke), TZ, at(31))
+    down = next(d for d in store.get("SPY") if d["id"].startswith(PREFIX + "d"))
+    x = _break(down, "down", path(broke), TZ)
+    assert said == [f"SPY: 1m down line from 10:05 (2 touches), broke {x.t:%H:%M}"]
+    assert k.run("SPY", path(broke), TZ, at(32)) == [] and store.get("SPY") == [down]  # said once, not renamed again
+    # a page saving it back keeps the break; a moved line (the page drops "broke") is yours and has none
+    assert store.save("SPY", [down], TZ)[0]["broke"] == down["broke"]
+    assert "broke" not in store.save("SPY", [{k: v for k, v in down.items() if k != "broke"}], TZ)[0]
+    # a break before the line's second point isn't one: refused
+    assert "broke" not in store.save("SPY", [{**down, "broke": down["t2"] - 60}], TZ)[0]

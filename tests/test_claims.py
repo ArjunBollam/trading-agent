@@ -95,3 +95,46 @@ def test_a_live_cross_is_checked_against_the_minutes_around_it():
     assert "didn't cross 99.00" in claims.live_cross_faults("buy", 101.1, 99.0, around)[0]  # crossed long before
     assert "didn't trade" in claims.live_cross_faults("buy", 103.0, 101.0, around)[0]
     assert claims.live_cross_faults("buy", 101.1, 101.0, []) is None
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_every_candle_pattern_the_charts_mark_holds_up(seed):
+    """Each label the Charts tab's Candle patterns switch puts on a candle has the shape its name says (claims.py's
+    textbook shapes, none of formations.py's code), and every name has such a check."""
+    from paperbot.signal_audit import candle_faults
+
+    bars, seen = random_bars(seed, 1500), set()
+    for i, kind, side, detail in formations.candles_by_bar(bars, SC):
+        got = candle_faults(bars, i, kind, "long" if side == "buy" else "short", detail, SC)
+        assert got == [], (kind, i, detail, got)
+        seen.add(kind)
+    assert len(seen) >= 25
+
+
+def test_every_candle_pattern_name_has_a_check():
+    one = [Bar(at(TODAY, i), 100, 101, 99, 100.5, 1000) for i in range(30)]
+    marked = set(formations.CANDLES) - formations.SWING_SIGNALS
+    assert [k for k in marked if claims.faults(k, "buy", 100.5, formations.CANDLES[k][1], None, one, TODAY, SC) is None] == []
+
+
+def test_a_candle_pattern_with_another_name_is_caught():
+    from paperbot.signal_audit import candle_faults
+
+    bars, n = random_bars(2, 1500), 0
+    swap = {"hammer": "shooting_star", "shooting_star": "hammer", "bullish_engulfing": "bearish_engulfing",
+            "bearish_engulfing": "bullish_engulfing", "bullish_marubozu": "bearish_marubozu", "bearish_marubozu": "bullish_marubozu"}
+    for i, kind, side, detail in formations.candles_by_bar(bars, SC):
+        if kind in swap:
+            n += 1
+            assert candle_faults(bars, i, swap[kind], "short" if side == "buy" else "long", formations.CANDLES[swap[kind]][1], SC)
+    assert n > 20
+
+
+def test_deliberation_needs_three_rising_closes():
+    """2022-03-21, SPY daily: two long green days, then a small one that closed lower, was marked Deliberation."""
+    flat = [Bar(at(TODAY, i), 400 + i * 0.5, 401 + i * 0.5, 399.5 + i * 0.5, 400.4 + i * 0.5, 1000) for i in range(25)]
+    days = flat + [Bar(at(TODAY, 25), 413.6, 421.1, 413.2, 421.07, 1000), Bar(at(TODAY, 26), 418, 424.9, 417.2, 424.52, 1000),
+                   Bar(at(TODAY, 27), 424.34, 426.46, 420.68, 424.39, 1000)]
+    assert "deliberation" not in {k for _, k, _, _ in formations.candles_by_bar(days, SC)}
+    assert claims.faults("deliberation", "sell", 424.39, formations.CANDLES["deliberation"][1], None, days, TODAY, SC) == [
+        "the candles don't have that shape"]

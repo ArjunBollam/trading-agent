@@ -74,6 +74,14 @@ candles, so the 5 s reload stays ~10 ms. On the page (`ctCandleLabels`): one lab
 engulfing +1"), bullish under, bearish over; "compact" labels become a small triangle where there's no room
 (`ChartLabels.draw` in app.js); hover lists every pattern with its meaning.
 
+**Audited (since 2026-12-04).** The signal audit checks every label the chart code puts on today's 1m and 5m candles
+(source `cdl`, "Candle patterns" on the Audit tab) against `claims.py`'s textbook shapes, which share no code with
+`formations.py`: all 74 marked kinds have a check (`test_every_candle_pattern_name_has_a_check`). The candles must
+have the shape, and "after a rise/decline", "in a rise/decline" must match the 5 candles before. A full run over
+every watchlist symbol and chart (1m/5m on regular, extended and 24h; 15m, 1h, 4h, 1D) on Dec 4 checked 7,321 labels.
+It found 2 wrong, both Deliberation on daily charts, where one of the closes fell. Fixed: Deliberation now needs three
+rising closes.
+
 ## Drawings and trend lines (`trendlines.py`, `/api/drawings`, `logs/drawings.json`)
 
 - Tools: trend line (2 clicks, extends right), horizontal line, horizontal ray; magnet snaps to O/H/L/C; select, drag,
@@ -89,14 +97,23 @@ engulfing +1"), bullish under, bearish over; "compact" labels become a small tri
   charts too and counted last night's gap early in the day: 24h lines on a Regular-hours 1m chart shot up or down
   ~20× too fast past the newest candle, and every other-session line was dashed.
 - A trend line drawn on interval X is hidden on intervals more than 15× X (`ctdHidden`): a 1-minute line shows on 5m and
-  15m, not on 1h.
+  15m, not on 1h. **Line keeper lines** (`ctdIsKeeper`, ids `auto<n>[mh]-`) show only on charts of exactly their own
+  interval (since 2026-11-30: 1h and 4h lines piled onto each other's charts, steep and broken). Break/Retest marks
+  are shown only for lines the chart shows (`ctdStageLabels`; before, a hidden line's breaks still put labels there).
+- **Candle clocks** (`trendlines.candle_clock`, `ctdCandleClock`): clock `"rth:60"` = one step per 60-minute candle of
+  the regular session, the 30-minute 15:30 candle counting as a full step (4h: 9:30 and 13:30 each one step). A line on
+  it is straight on that chart (zero bends, checked on the drawn points); on the time clock a regular-hours 1h line bent
+  at each 15:30 candle and a 4h one zigzagged every candle. Value = `day × candles_per_day × step + k × step + fraction`,
+  from `market_clock(t, session)` (holidays skipped; half days have full candle counts on the chart, post-market
+  candles fill 13:00-16:00). Past either end: one step a candle (`ctdStep`), never the edge time (it would stand still
+  after 16:00).
 - **Break and retest marks** (`trendlines.track`, on the chart's own closed candles): "Break ↑/↓" where a candle closes
   through; then "Retest held" where a later candle's wick comes back within 0.1 ATR and closes on the broken side, or
   "Retest failed".
 - **Line alert** (select a line): crossing it, or break and retest, on closed candles; follows the line if moved.
 - **Risk** button: shares/contracts from account size, risk % (1%), entry and stop (defaults past the nearest line).
 
-## The line keeper (`linekeeper.py`, `scan.line_keeper`): 1m, and since 2026-11-29 1h and 4h
+## The line keeper (`linekeeper.py`, `scan.line_keeper`): 1m; 5m, 1h and 4h on regular hours (since 2026-11-30)
 
 Every minute (web service, `alert_checks`), on watchlist + held symbols (8 at most), on settled 1-minute candles from
 `live_minutes()` (last 180 candles): swing points 3 candles each side; the falling line from the top of the current leg
@@ -105,16 +122,23 @@ Every minute (web service, `alert_checks`), on watchlist + held symbols (8 at mo
 low) until a candle closes through it; then kept as is (with its marks) and its first point is used up. Newest 3 per
 side, none older than 6 h, and (1m only, since 2026-11-30) none **broken more than 30 minutes ago** (`BROKEN_FOR`,
 counted from the close of the candle that went through, `_break`): long enough to see its break and retest, then off the
-chart (its first point stays used up). Saved with the owner's lines, ids `auto1m-...`, clock `24h`; a keeper line the owner moves
+chart (its first point stays used up). A broken keeper line carries its break (since 2026-12-03): `broke` (epoch of the first candle that closed through it, `_break`) and ", broke HH:MM" on its name ("Dec 2 13:55" on 5m/1h/4h), set once; the chart draws it solid to that candle and faded and dashed after it (`ctdPath(v, line, end, start)`), so a broken line isn't taken for one price is holding. Why: the owner's screenshot, a 1m up line from 08:37 through the 08:37 and 09:17 wick lows that broke at 09:23, all pre-market, ran solid through the Regular hours candles. A line you move drops `broke`; `Drawings.save` keeps it only at or after `t2`; names up to 80 characters. The chart's Break ↓/↑ marks stay on its own candles: on a Regular hours chart a line broken pre-market shows its first close through from 9:30 (09:32 there), the name the real one. Saved with the owner's lines, ids `auto1m-...`, clock `24h`; a keeper line the owner moves
 or deletes is left alone forever (`logs/linekeeper.json`). The page sends the keeper lines it last saw with each save so
 a stale page can't undo new ones (`merge_page_save`).
 
-**1h and 4h keepers** (`FRAMES = {"1m": (1, "24h"), "1h": (60, "ext"), "4h": (240, "ext")}`; `LineKeeper(folder, tf)`):
-the same rules with lengths in candles (leg ≤ 45 candles, points ≥ 8 apart, dropped after 360 candles), on 1-minute
-candles resampled to 1h/4h over extended hours (`resample_minutes(..., 60|240, True)`, from 4:00), 14 / 30 sessions
-(`server.HOURLY_SESSIONS`). Run in `alert_checks` once per closed 1h/4h candle, 4:01-20:02, on the same symbols. Ids
-`auto1h-…`/`auto4h-…` (`is_keeper_id` matches any `auto<n>[mh]-`), clock `ext`, `tf` "1h"/"4h"; state per symbol and
-timeframe (`"SPY|1h"` in linekeeper.json). The guard counts them as lines.
+**5m, 1h and 4h keepers** (`FRAMES = {"1m": (1, "24h"), "5m": (5, "rth:5"), "1h": (60, "rth:60"), "4h": (240, "rth:240")}`;
+`LineKeeper(folder, tf)`): the same rules with lengths in candles (leg ≤ 45 candles, points ≥ 8 apart, dropped after
+360 candles' worth of time), on 1-minute candles resampled to **regular-hours** candles from 9:30
+(`resample_minutes(..., 5|60|240, False)`: exactly the Regular hours chart's), 3 / 26 / 30 sessions
+(`server.KEEPER_SESSIONS`), on a **candle clock** (above), so they're solid and straight on that chart. Run in
+`alert_checks` once per closed candle of each interval, 9:31-16:02 weekdays (slot = minutes since 9:30 // step, plus a
+"close" slot at 16:00 for the short last candle), and once on a restart during the session; on the same symbols. A
+candle is settled at its end + 20 s, the end capped at 16:00 (`LineKeeper._end`: the 15:30 1h candle closes at 16:00).
+Ids `auto5m-…`/`auto1h-…`/`auto4h-…`, `tf` "5m"/"1h"/"4h"; state per symbol and timeframe (`"SPY|1h"` in
+linekeeper.json) with its `clock`: a keeper whose saved clock differs drops its own old lines (not ones you moved) and
+starts again. Until 2026-11-30 the 1h/4h keepers ran on extended hours (4:00-20:00, clock `ext`): on the owner's
+Regular hours charts their lines broke into dashed pieces at every night, and 1h lines showed on 4h and the other way
+round ("Why the fuck is the 4-hour chart looking like this?"). The guard counts all of them as lines.
 
 ## The position guard (`guard.py`, `/api/guard`, `logs/guard.json`, `logs/guard_log.jsonl`)
 

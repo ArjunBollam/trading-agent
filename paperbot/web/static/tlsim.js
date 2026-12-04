@@ -316,6 +316,7 @@ function tlRender(rescale = false) {
   const d = TL.data;
   if (!d || !d.bars.length) return;
   const k = TL.k, tk = d.bars[k][0];
+  if (TL.mode === "manual") tlRewindMine();
   const shown = d.bars.slice(0, k + 1);
   const tsc = TL.chart.timeScale(), cur = tsc.getVisibleLogicalRange(); // your view, before new data moves it
   TL.candles.setData(shown.map((b) => ({ time: b[0], open: b[1], high: b[2], low: b[3], close: b[4] })));
@@ -392,8 +393,32 @@ function tlSaveMine() {
   tlRender();
 }
 
+// your trade that is open on the candle on screen (one bought later doesn't exist yet at this candle)
 function tlOpenMine() {
-  return TL.mine.find((t) => !t.why);
+  const tk = TL.data?.bars[TL.k]?.[0];
+  return tk == null ? null : TL.mine.find((t) => !t.why && t.entry_t <= tk);
+}
+
+// stepping back before one of your exits takes that exit back: the trade is open again on the candle on screen, so the
+// panel, Close and the chart agree, and playing on closes it again (stop, target, the close-out, or you)
+function tlRewindMine() {
+  const tk = TL.data?.bars[TL.k]?.[0];
+  let changed = false;
+  for (const t of TL.mine) {
+    if (t.pending) continue;
+    if (t.entry_t <= tk && t.exit_t != null && t.exit_t > tk) {
+      Object.assign(t, { exit_t: null, exit: null, why: null, spy_pnl: null, checked: tk });
+      Object.assign(t.option, { exit: null, pnl: null });
+      changed = true;
+    } else if (!t.why && t.entry_t <= tk && t.checked > tk) {
+      t.checked = tk; // watch again from here
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  try { localStorage.setItem(tlMineKey(), JSON.stringify(TL.mine)); } catch { /* private window */ }
+  TL.events = tlEvents();
+  tlDayTrades();
 }
 
 // the price of your trade on that candle, from the server (the option's real candles, or its quote today)
@@ -409,6 +434,8 @@ async function tlBuy(side) {
   if (!d || TL.mode !== "manual") return;
   if (tlOpenMine()) { toast("Close your open trade first (X)", true); return; }
   const b = d.bars[TL.k];
+  const later = TL.mine.find((t) => t.entry_t > b[0]);
+  if (later) { toast(`You have a trade from ${tlHM(later.entry_t)} later in this day: play on past it, or Clear my trades`, true); return; }
   if (tlDateOf(b[0]) !== d.date) { toast(`Trades are on ${d.date} itself: play on to its first candle`, true); return; }
   // your own trades: any candle of the day, from the first one, until the 3:55 PM close-out
   const flat = d.rules?.flat_at || "15:55";

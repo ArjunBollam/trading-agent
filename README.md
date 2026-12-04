@@ -713,10 +713,13 @@ still holding; the stop goes just past the opposing line.
   lines (ids `auto1m-…`), so they show on the chart, can carry alerts, and the position guard counts them. A keeper
   line you move or delete is left alone, and no other line is started from its first point. The page sends what it
   last loaded with each save, so a copy up to 10 seconds old doesn't undo the keeper's newest lines.
-  The same keeper also runs on **1-hour and 4-hour candles** (extended hours, nights not counted), as each such candle
-  closes: lengths scale with the candle (a leg of at most 45 candles, points at least 8 apart), ids `auto1h-…` and
-  `auto4h-…`, names like "1h up line from Nov 20 15:00". They show on every chart of their symbol up to 15× their
-  interval, and the position guard counts them like any line.
+  The same keeper also runs on **5-minute, 1-hour and 4-hour candles of regular hours** (9:30-16:00, as the Regular
+  hours chart shows them: 1h at 9:30 … 15:30, 4h at 9:30 and 13:30), as each such candle closes: lengths scale with the
+  candle (a leg of at most 45 candles, points at least 8 apart), ids `auto5m-…`, `auto1h-…` and `auto4h-…`, names like
+  "1h up line from Nov 20 15:30". Their lines move on the same amount every candle (a candle clock, as TradingView draws
+  a line), so on that chart they're solid and straight through nights, holidays and the short 15:30 candle. **Each
+  interval's lines show on charts of that interval only** (1m lines on 1m, 5m on 5m, 1h on 1h, 4h on 4h), and so do
+  their Break and Retest marks. The position guard counts them all like any line.
 - **Risk**: shares or option contracts from your account size, risk % (1% to start), entry and stop; the stop starts just
   past the nearest line on the other side of price. Arithmetic only.
 - **Positions**: your Robinhood holdings (from the scanner) on that symbol's chart, at their average cost, and options at

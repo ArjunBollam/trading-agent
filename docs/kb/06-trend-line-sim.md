@@ -94,7 +94,7 @@ trades (`TL.mine`, localStorage `tl-mine-<date>-<tf>`), so the strategy's trades
 Break/Retest marks still draw. Buttons and keys: Buy call (C), Buy put (P), Close (X), optional Stop/Target (SPY
 prices, validated on the right side). Your entries: any candle of the day from the first one (9:30) until the 15:55 close-out
 (the strategies' 9:45-15:30 window is theirs only); `tlWatchMine` closes at the stop or target when a played candle reaches it (at the open past it), or at
-15:55. Prices come from `GET /api/tlsim/price?date&tf&t&right&spy&kind=entry|exit[&level][&strike]`
+15:55 (half days: 12:55, `rules.flat_at`). Open means open **on the candle on screen** (`tlOpenMine`: not closed and bought at or before it). Stepping back before one of your exits takes it back (`tlRewindMine`, every render): the trade is open again there, so Close sells it at that candle and playing on closes it again; before an entry it doesn't exist yet, and Buy there is refused while you have a later trade that day (play past it, or Clear my trades). Why: on Nov 27 (half day) a put bought at 12:05 closed itself at 12:50; stepped back to 12:45 the chart showed it open but the panel said "No open trade" and Close refused (owner's screenshot, 2026-12-01). Prices come from `GET /api/tlsim/price?date&tf&t&right&spy&kind=entry|exit[&level][&strike]`
 (`tlsim.manual_price`: option close on that candle +1¢ to buy, −1¢ to sell, or `option_at_exit` with a stop/target
 level; today: the live quote, ask to buy and bid to sell). 4h candles were added for it (`TFS["4h"] = (240, 30)`:
 two candles a day, 9:30-13:30 and 13:30-16:00; the strategies make no 4h trades in 40 days, the lines are there).

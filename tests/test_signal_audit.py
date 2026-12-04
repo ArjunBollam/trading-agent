@@ -94,7 +94,7 @@ def test_a_days_signals_are_all_right(world):
     world.scan(catch_up=True)
     world.run(at(TODAY, 36) + timedelta(seconds=10))
     rows = list(world.audit.records.values())
-    assert {r["source"] for r in rows} >= {"scan", "qqe", "sqz", "smc"} and {r["tf"] for r in rows} == {1, 5}
+    assert {r["source"] for r in rows} >= {"scan", "qqe", "sqz", "smc", "cdl"} and {r["tf"] for r in rows} == {1, 5}
     assert [r for r in rows if r["verdict"] not in ("ok", "waiting")] == [] and world.alerts == []
     assert sum(r["verdict"] == "ok" for r in rows) > 40
     late = [r for r in rows if datetime.fromisoformat(r["time"]) < at(TODAY, 25)]
@@ -105,6 +105,24 @@ def test_a_days_signals_are_all_right(world):
     state = json.loads((world.cfg.log_dir / "audit_state.json").read_text())
     assert "records" not in state and state["total"] == len(rows)
     assert "Audit of" in report(world.audit)
+
+
+def test_a_candle_pattern_label_that_isnt_its_shape_is_wrong(world, monkeypatch):
+    """The Charts tab's candle-pattern labels are checked too: one whose candles don't have the shape is wrong."""
+    from paperbot import signal_audit
+
+    real = signal_audit.candles_by_bar
+
+    def mislabel(bars, sc, closed=None, memo=None):  # every bearish engulfing called a bullish one
+        return [(i, "bullish_engulfing" if k == "bearish_engulfing" else k, "buy" if k == "bearish_engulfing" else side, d)
+                for i, k, side, d in real(bars, sc, closed, memo)]
+
+    monkeypatch.setattr(signal_audit, "candles_by_bar", mislabel)
+    world.scan(catch_up=True)
+    world.run(at(TODAY, 36) + timedelta(seconds=10))
+    bad = world.records(source="cdl", verdict="wrong")
+    assert bad and all(r["kind"] == "bullish_engulfing" and "the candles don't have that shape" in r["faults"] for r in bad)
+    assert all(r["verdict"] == "ok" for r in world.records(source="cdl") if r["kind"] != "bullish_engulfing")
 
 
 def test_what_price_did_next_is_measured_from_the_signals_close(world):

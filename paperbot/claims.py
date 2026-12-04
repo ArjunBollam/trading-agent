@@ -169,9 +169,76 @@ def _bullish_shapes(x: list[Bar], atr: float) -> dict[str, bool]:
         "upside_gap_three_methods": _green(c) and _green(b) and b.o > c.c and _red(a) and c.o < a.c < c.c,
         "stick_sandwich": _red(c) and _green(b) and _red(a) and abs(a.c - c.c) <= 0.05 * atr,
         "unique_three_river": _red(c) and _red(b) and b.l < c.l and b.c > c.c and _green(a) and a.c < b.c,
+        "bullish_tri_star": all(_doji(v) for v in (a, b, c)) and _top(b) < _low_body(c) and _top(b) < _low_body(a),
+        "three_stars_in_the_south": (all(_red(v) for v in (a, b, c)) and _body(c) > _body(b) > _body(a) > 0 and b.l > c.l
+                                     and a.l >= b.l and a.h <= b.h),
     } | ({
         "bullish_three_line_strike": all(_red(v) for v in x[1:4]) and x[3].c > c.c > b.c and _green(a) and a.o <= b.c and a.c >= x[3].o,
-    } if len(x) > 3 else {})
+        # two red bars, a red bar gapping down whose wick reached back into the last body, a red bar engulfing it
+        "concealing_baby_swallow": (all(_red(v) for v in x[:4]) and all(_wicks(v) <= 0.15 * (v.h - v.l) for v in x[2:4])
+                                    and b.o < c.c < b.h and a.o >= b.h - CENT and a.c <= b.l + CENT),
+    } if len(x) > 3 else {}) | ({
+        **_five(x, atr),
+        "high_price_gapping_play": _gapping_play(x),
+    } if len(x) > 4 else {})
+
+
+def _doji(x: Bar) -> bool:
+    return x.h > x.l and _body(x) <= 0.1 * (x.h - x.l)
+
+
+def _wicks(x: Bar) -> float:
+    return x.h - x.l - _body(x)
+
+
+def _five(x: list[Bar], atr: float) -> dict[str, bool]:
+    """Five-candle shapes, newest first: a first long bar, three in between, and the last."""
+    a, mid, e = x[0], x[1:4], x[4]
+    return {
+        "rising_three_methods": (_green(e) and _green(a) and a.c > e.c and all(v.h <= e.h + CENT and v.l >= e.l - CENT for v in mid)
+                                 and all(_body(v) < _body(e) for v in mid)),
+        "bullish_mat_hold": (_green(e) and _green(a) and _low_body(mid[2]) > e.c and all(_body(v) < _body(e) and v.l > e.l for v in mid)
+                             and a.c > max(v.h for v in mid) - CENT),
+        "bullish_breakaway": (_red(e) and _red(mid[2]) and _top(mid[2]) < e.c and mid[1].c < mid[2].c and mid[0].c < mid[1].c
+                              and _green(a) and _top(mid[2]) < a.c < e.c),
+        "ladder_bottom": (all(_red(v) for v in (e, mid[2], mid[1])) and e.o > mid[2].o > mid[1].o and e.c > mid[2].c > mid[1].c
+                          and _red(mid[0]) and mid[0].h - _top(mid[0]) >= _body(mid[0]) and _green(a) and a.o > mid[0].o),
+    }
+
+
+def _gapping_play(x: list[Bar]) -> bool:
+    """A long green bar, 3 to 8 small bars holding in its top half, then a candle opening and closing above them all."""
+    a = x[0]
+    for k in range(3, 9):
+        if len(x) < k + 2:
+            break
+        pause, first = x[1:k + 1], x[k + 1]
+        top = max(v.h for v in pause)
+        if (_green(first) and all(_body(v) < _body(first) for v in pause) and min(v.l for v in pause) >= (first.o + first.c) / 2 - CENT
+                and a.o > top and a.c > top):
+            return True
+    return False
+
+
+def _plain_shapes(x: list[Bar], atr: float) -> dict[str, bool]:
+    """Shapes whose twin the other way round has no name of its own (or is a different shape), on candles newest first."""
+    a, b, c = x[0], x[1], x[2]
+    neck = _red(b) and _green(a) and a.o < b.l
+    twins = _green(b) and _green(a) and abs(a.o - b.o) <= 0.15 * atr and _body(b) > 0 and abs(_body(a) - _body(b)) <= 0.35 * _body(b)
+    return {
+        "on_neck": neck and abs(a.c - b.l) <= 0.1 * atr,
+        "in_neck": neck and b.c - CENT <= a.c <= b.c + 0.25 * _body(b),
+        "thrusting": neck and b.c < a.c < (b.o + b.c) / 2,
+        "identical_three_crows": (all(_red(v) for v in (a, b, c)) and c.c > b.c > a.c and abs(b.o - c.c) <= 0.1 * atr
+                                  and abs(a.o - b.c) <= 0.1 * atr),
+        "two_crows": _green(c) and _red(b) and _low_body(b) > c.c and _red(a) and b.c < a.o < b.o and c.o < a.c < c.c,
+        "upside_gap_two_crows": _green(c) and _red(b) and _low_body(b) > c.c and _red(a) and a.o > b.o and a.c < b.c and a.c > c.c,
+        "advance_block": (all(_green(v) for v in (a, b, c)) and c.c < b.c < a.c and _body(c) > _body(b) > _body(a)
+                          and a.h - a.c > b.h - b.c > c.h - c.c),
+        "deliberation": all(_green(v) for v in (a, b, c)) and c.c < b.c < a.c and _body(a) < 0.75 * min(_body(b), _body(c)),
+        "bullish_side_by_side_white_lines": twins and _low_body(b) > _top(c) and _low_body(a) > _top(c),
+        "bearish_side_by_side_white_lines": twins and _red(c) and _top(b) < _low_body(c) and _top(a) < _low_body(c),
+    }
 
 
 _UPSIDE_DOWN = {  # a bearish name: the bullish one it is, with the chart upside down
@@ -183,19 +250,26 @@ _UPSIDE_DOWN = {  # a bearish name: the bullish one it is, with the chart upside
     "bearish_abandoned_baby": "bullish_abandoned_baby", "three_black_crows": "three_white_soldiers",
     "three_inside_down": "three_inside_up", "three_outside_down": "three_outside_up", "downside_tasuki_gap": "upside_tasuki_gap",
     "downside_gap_three_methods": "upside_gap_three_methods", "bearish_three_line_strike": "bullish_three_line_strike",
+    "bearish_tri_star": "bullish_tri_star", "low_price_gapping_play": "high_price_gapping_play",
+    "falling_three_methods": "rising_three_methods", "bearish_mat_hold": "bullish_mat_hold", "bearish_breakaway": "bullish_breakaway",
 }
+PLAIN = ("on_neck", "in_neck", "thrusting", "identical_three_crows", "two_crows", "upside_gap_two_crows", "advance_block", "deliberation",
+         "bullish_side_by_side_white_lines", "bearish_side_by_side_white_lines")
 # how many candles a shape has, for the move it has to come after
 _LENGTH = {"hammer": 1, "inverted_hammer": 1, "dragonfly_doji": 1, "bullish_belt_hold": 1, "bullish_marubozu": 1,
            "bullish_three_line_strike": 4} | dict.fromkeys(
     ("morning_star", "morning_doji_star", "bullish_abandoned_baby", "three_white_soldiers", "three_inside_up", "three_outside_up",
-     "upside_tasuki_gap", "upside_gap_three_methods", "stick_sandwich", "unique_three_river"), 3)
+     "upside_tasuki_gap", "upside_gap_three_methods", "stick_sandwich", "unique_three_river", "bullish_tri_star",
+     "three_stars_in_the_south", "identical_three_crows", "two_crows", "upside_gap_two_crows", "advance_block", "deliberation",
+     "bullish_side_by_side_white_lines", "bearish_side_by_side_white_lines"), 3) | {"concealing_baby_swallow": 4} | dict.fromkeys(
+    ("rising_three_methods", "bullish_mat_hold", "bullish_breakaway", "ladder_bottom"), 5)
 
 
 def _candle(kind: str, detail: str, c: _Candles) -> list[str] | None:
     flip = kind in _UPSIDE_DOWN
     name = _UPSIDE_DOWN.get(kind, kind)
-    bars = [_upside_down(x) for x in c.b[-5:]] if flip else c.b[-5:]
-    shapes = _bullish_shapes(bars[::-1], c.atr) if len(bars) >= 4 else {}
+    bars = [_upside_down(x) for x in c.b[-10:]] if flip else c.b[-10:]
+    shapes = {} if len(bars) < 4 else _plain_shapes(bars[::-1], c.atr) if kind in PLAIN else _bullish_shapes(bars[::-1], c.atr)
     if name not in shapes:
         return None
     out = [] if shapes[name] else ["the candles don't have that shape"]

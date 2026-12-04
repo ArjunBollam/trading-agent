@@ -776,7 +776,8 @@ def morning_reports(config_path: Path, run=subprocess.run, sleep=time.sleep, now
         sleep(30)
 
 
-HOURLY_SESSIONS = {"1h": 14, "4h": 30}  # sessions of 1-minute candles the 1h and 4h line keepers look at (~180 / 120 candles)
+# sessions of 1-minute candles the 5m, 1h and 4h line keepers look at, as regular-hours candles (234 / 182 / 60)
+KEEPER_SESSIONS = {"5m": 3, "1h": 26, "4h": 30}
 
 
 def live_minutes(market, symbol: str, now: datetime) -> list:
@@ -898,18 +899,20 @@ def alert_checks(config_path: Path, sleep=time.sleep) -> None:
                             print(f"{now:%H:%M:%S} lines: {said}", flush=True)
                     except Exception as e:  # one symbol's candles failing doesn't stop the rest
                         print(f"line keeper {sym}: {e!r}", flush=True)
-                # the 1-hour and 4-hour keepers, as each such candle closes (extended hours, 4:00-20:00)
-                for tf in ("1h", "4h"):
+                # the 5-minute, 1-hour and 4-hour keepers, as each such regular-hours candle closes (lined up from 9:30,
+                # the last one at 16:00), and once when the service starts during the session
+                into = now.hour * 60 + now.minute - 570  # minutes since 9:30
+                for tf in ("5m", "1h", "4h"):
                     step = linekeeper.FRAMES[tf][0]
-                    slot = (now.hour * 60 + now.minute - 240) // step  # candles from 4:00
-                    if kept.get(tf) == (now.date(), slot) or not time_of(4, 1) <= now.time() <= time_of(20, 2):
+                    slot = "close" if into >= 390 else into // step
+                    if kept.get(tf) == (now.date(), slot) or now.weekday() >= 5 or not 1 <= into <= 392:
                         continue
                     kept[tf] = (now.date(), slot)
                     hk = linekeeper.LineKeeper(c.log_dir, tf)
                     for sym in syms:
                         try:
-                            got, _ = mk.minutes(sym, HOURLY_SESSIONS[tf])
-                            for said in hk.run(sym, resample_minutes(got, step, True), c.schedule.tz, now):
+                            got, _ = mk.minutes(sym, KEEPER_SESSIONS[tf])
+                            for said in hk.run(sym, resample_minutes(got, step, False), c.schedule.tz, now):
                                 print(f"{now:%H:%M:%S} lines: {said}", flush=True)
                         except Exception as e:
                             print(f"line keeper {tf} {sym}: {e!r}", flush=True)

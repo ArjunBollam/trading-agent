@@ -672,7 +672,7 @@ def _bearish_only_candles(b: list[Bar], atr: float, move: float) -> list[str]:
             and _body(x3) > _body(x2) > _body(x1) and _uw(x1) > _uw(x2) > _uw(x3)):
         hits.append("advance_block")
     elif (t3 > 0 and _bull(x3) and s.long(x3) and _bull(x2) and s.long(x2) and _bull(x1) and s.small(x1)
-          and x1.o >= x2.c - 0.1 * atr):
+          and x1.o >= x2.c - 0.1 * atr and x3.c < x2.c < x1.c):  # still rising, by less
         hits.append("deliberation")
     if t2 < 0 and _bear(x2) and s.long(x2) and _bull(x1) and x1.o < x2.l:
         if s.near(x1.c, x2.l, 0.05):
