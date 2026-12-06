@@ -6,6 +6,7 @@ How to work on this project, and the owner's standing preferences. These come fr
 
 - Never place, preview or cancel an order on Robinhood, from any code or tool. Robinhood is read-only.
 - Never switch the bot to live trading or live keys. Paper only.
+- Never install a skill or plugin that can place orders (day-trader-skill's `trader-broker` was left out for this); read every script of a new skill before installing it.
 - Never type or handle API keys, passwords or payment details for the owner; they put keys in `.env` themselves.
 - Never commit `.env`, `env`, `logs/`, tokens or account numbers. Scan staged diffs for secrets before committing.
 

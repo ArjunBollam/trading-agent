@@ -97,11 +97,15 @@ Scanner and signals:
 
 Web and charts:
 - `web/server.py` the API, the page, background threads. `web/static/` `index.html`, `app.js` (all tabs except Charts,
-  Alerts and Trend line sim), `charts.js` (Charts + Alerts), `tlsim.js` (Trend line sim), `app.css`.
+  Alerts and Trend line sim), `charts.js` (Charts + Alerts), `tlsim.js` (Trend line sim), `daytrader.js` (Day trader), `daytrader-guide.js` (its guide), `psychology.js` (Market psychology), `app.css`.
 - `market.py` candles from Alpaca and Robinhood, cached. `chartdata.py` one chart's JSON. `charting.py` intervals and
   chart types. `studies.py` 41 indicators. `formula.py` formula charts.
 - `trendlines.py` drawn lines, auto lines, break/retest tracking, the market clock. `linekeeper.py` auto 1-minute lines.
 - `guard.py` the position guard. `coach.py` the AI read. `alerts.py` page alerts. `watchlists.py`.
 - `tlsim.py` the trend line strategy simulator.
+- `daytrader.py` the Day trader tab's backend: runs the day-trader-skill scripts in `.claude/skills/`. `daytrader_schema.py`
+  reads a script's commands and options (run in its own process).
+- `psychology.py` the Market psychology tab: reads StockTwits, Cboe put/call, Yahoo and Benzinga headlines, Reddit
+  (with API keys) and pasted text twice a day, counts them, and has Claude summarise the crowd.
 
-Tests: `tests/` (555 tests) use a fake broker, scripted AI replies and recorded candles; no network.
+Tests: `tests/` (611 tests) use a fake broker, scripted AI replies and recorded candles; no network.

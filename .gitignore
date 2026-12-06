@@ -10,3 +10,6 @@ __pycache__/
 .DS_Store
 *.tmp
 env
+
+# day-trader-skill working files (may hold positions and plans)
+trader/

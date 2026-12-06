@@ -344,6 +344,21 @@ class DailyReportConfig(BaseModel):
     timezone: str = "America/Chicago"
 
 
+class PsychologyConfig(BaseModel):
+    """The Market psychology tab (psychology.py): what traders online are saying, read twice a day. Information only."""
+
+    enabled: bool = True
+    at: list[time] = Field([time(8, 0), time(20, 0)], min_length=1, description="When to read, in `timezone`")
+    timezone: str = "America/Chicago"
+    model: str = Field("claude-opus-5-5", description="The Claude model that writes the summary (ANTHROPIC_API_KEY)")
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    stocktwits_symbols: list[str] = Field(["SPY", "QQQ"], description="StockTwits streams read each time")
+    stocktwits_pages: int = Field(5, ge=1, le=20, description="Pages of 30 messages per stream")
+    reddit_posts: int = Field(8, ge=1, le=50, description="Hot posts read per subreddit (WSB gets twice as many)")
+    reddit_max_requests: int = Field(900, ge=10, description="Reddit API calls per read at most (100 a minute allowed)")
+    paste_hours: int = Field(36, ge=1, le=168, description="Hours a pasted text counts in the reads")
+
+
 class OrderFlowConfig(BaseModel):
     """Order flow from the trade tape (orderflow.py): absorption, imbalances, exhaustion, divergence, and
     Fabio Valentini's trend and failed-breakout models. Off by default: on the free IEX feed the signals
@@ -382,6 +397,7 @@ class Config(BaseModel):
     scan: ScanConfig = ScanConfig()
     orderflow: OrderFlowConfig = OrderFlowConfig()
     daily_report: DailyReportConfig = DailyReportConfig()
+    psychology: PsychologyConfig = PsychologyConfig()
     strategy: str
 
     @model_validator(mode="after")

@@ -22,6 +22,14 @@
 | `tlsim/` | `tl-sim`, live step | web Trend line sim | `summary.json`, `days/`, `cache/`, `live-<date>.json` |
 | `rehearsal/` | `paperbot rehearse` | — | Dry-run journals |
 | `simcache/` | `simulate-exits` | it | Cached option bars |
+| `psychology/` | web (twice a day) | web Market psychology | `latest.json` (newest read), `history.jsonl` (one line a read), `status.json` (progress or error), `pastes.json` (pasted text, 4 MB at most) |
+
+## `trader/` (gitignored): the day-trader-skill tools' files
+
+`config.json` (the limits: Day trader tab, Your limits), and what each tool hands the next: `watchlist.json` (scanner),
+`entry.json`, `plan.json` (exit), `timemachine.json`, `orders.json` (budget: proposals only, never sent), `alerts.json`,
+`prices.json`, `universe.txt`, `state/` (news, risk verdicts, alerts, pelosi). The Day trader tab can only read and
+write inside this folder.
 
 Outside the repo: `~/.config/paperbot/robinhood-oauth.json` (Robinhood tokens, mode 600);
 `~/Library/Logs/paperbot/{web,spy-live,bot,audit}.log` (service logs); `~/Library/LaunchAgents/com.paperbot.*.plist`.
@@ -50,13 +58,17 @@ Top-level blocks:
   patterns, candle_trend_atr 0.75, pattern geometry, coil settings, context settings, `qqe`/`sr_breaks`/`squeeze` on,
   `line_keeper`, `ai_monitor*` (provider groq, model, fallbacks, daily tokens, minutes 10, effort).
 - `daily_report:` symbols and time (10:00 America/Chicago).
+- `psychology:` (not in config.yaml; defaults in `config.py` `PsychologyConfig`) enabled, `at` 08:00 and 20:00, timezone
+  America/Chicago, model claude-opus-5-5, effort medium, StockTwits symbols SPY/QQQ and 5 pages, Reddit 8 hot posts a
+  subreddit (16 for WSB) and 900 calls a read, pastes count 36 h.
 - `strategy:` the plain-language strategy the AI is given.
 
 ## `.env` (names only; values are secret, never commit)
 
 `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` (paper), `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `GROQ_API_KEY`, `NTFY_TOPIC`,
 `NTFY_CONTROL_TOPIC`, `NTFY_TOKEN`, `HEALTHCHECK_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `ROBINHOOD_MCP_URL`,
-`ROBINHOOD_ACCOUNT_NUMBER`. A changed key in `.env` is picked up by the AI read within 15 s without a restart.
+`ROBINHOOD_ACCOUNT_NUMBER`, and for Market psychology `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USERNAME`
+(optional; read fresh from `.env` at each read). A changed key in `.env` is picked up by the AI read within 15 s without a restart.
 
 ## Services (launchd)
 

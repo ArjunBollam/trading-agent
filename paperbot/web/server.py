@@ -22,7 +22,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from datetime import time as time_of
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -54,6 +54,8 @@ from ..charting import resample_minutes
 from ..market import around_the_clock
 from .. import linekeeper
 from ..coach import Coach
+from .. import psychology
+from ..daytrader import DayTrader, Refused
 from ..trendlines import Drawings
 from ..watchlists import Watchlists
 
@@ -692,8 +694,111 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
             return error(str(e))
         return JSONResponse({"alerts": alert_rows(c)})
 
+    # --- the Day Trader tab: the day-trader-skill tools in .claude/skills (never trader-broker; nothing places orders) ---
+
+    trader = DayTrader(config_path.parent)
+
+    def dt_call(fn, *a):
+        try:
+            return JSONResponse(fn(*a))
+        except Refused as e:
+            return error(str(e))
+        except KeyError:
+            return error("not found (the server may have restarted since)", 404)
+
+    async def dt_body(request: Request) -> dict:
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        return body if isinstance(body, dict) else {}
+
+    def dt_overview(request: Request) -> Response:  # sync: reading the scripts' options runs a process once each
+        return JSONResponse({"skills": trader.skills(), "config": trader.config(), "files": trader.files(),
+                             "runs": trader.runs()})
+
+    async def dt_preview(request: Request) -> Response:
+        b = await dt_body(request)
+        return await run_in_threadpool(dt_call, lambda: {"shown": trader.shown(
+            str(b.get("skill")), trader.argv(str(b.get("skill")), b.get("command"), b.get("values") or {}))})
+
+    async def dt_start(request: Request) -> Response:
+        b = await dt_body(request)
+        values = b.get("values") or {}
+        if not isinstance(values, dict):
+            return error("values must be an object")
+        return await run_in_threadpool(dt_call, trader.start, str(b.get("skill")), b.get("command"), values)
+
+    async def dt_runs(request: Request) -> Response:
+        return JSONResponse(trader.runs())
+
+    async def dt_run(request: Request) -> Response:
+        try:
+            run_id, since = int(request.path_params["id"]), int(request.query_params.get("since", 0))
+        except ValueError:
+            return error("bad run id")
+        return dt_call(trader.run_output, run_id, max(0, since))
+
+    async def dt_stop(request: Request) -> Response:
+        try:
+            run_id = int(request.path_params["id"])
+        except ValueError:
+            return error("bad run id")
+        return await run_in_threadpool(dt_call, trader.stop, run_id)
+
+    async def dt_file(request: Request) -> Response:
+        return dt_call(trader.read_file, request.query_params.get("path", ""))
+
+    async def dt_config(request: Request) -> Response:
+        if request.method == "GET":
+            return JSONResponse(trader.config())
+        b = await dt_body(request)
+        return dt_call(trader.save_config, b.get("values") if isinstance(b.get("values"), dict) else {})
+
+    # --- the Market psychology tab: what traders online are saying, read twice a day (paperbot/psychology.py) ---
+
+    def psy_store() -> psychology.Store:
+        return psychology.Store(cfg().log_dir)
+
+    async def psy_view(request: Request) -> Response:
+        c = cfg()
+        return JSONResponse(await run_in_threadpool(psychology.view, psychology.Store(c.log_dir), c,
+                                                    datetime.now(timezone.utc)))
+
+    async def psy_refresh(request: Request) -> Response:
+        c = cfg()
+        if not psychology.start(c, config_path.parent, psychology.Store(c.log_dir)):
+            return error("a read is already going")
+        return JSONResponse({"started": True})
+
+    async def psy_paste(request: Request) -> Response:
+        b = await dt_body(request)
+        try:
+            p = await run_in_threadpool(psy_store().add_paste, str(b.get("source") or ""), str(b.get("text") or ""),
+                                        datetime.now(timezone.utc))
+        except ValueError as e:
+            return error(str(e))
+        return JSONResponse(p)
+
+    async def psy_paste_delete(request: Request) -> Response:
+        if not psy_store().delete_paste(request.path_params["id"]):
+            return error("not found", 404)
+        return JSONResponse({"deleted": True})
+
     routes = [
         Route("/", index),
+        Route("/api/psychology", psy_view),
+        Route("/api/psychology/refresh", psy_refresh, methods=["POST"]),
+        Route("/api/psychology/paste", psy_paste, methods=["POST"]),
+        Route("/api/psychology/paste/{id}/delete", psy_paste_delete, methods=["POST"]),
+        Route("/api/daytrader", dt_overview),
+        Route("/api/daytrader/preview", dt_preview, methods=["POST"]),
+        Route("/api/daytrader/run", dt_start, methods=["POST"]),
+        Route("/api/daytrader/runs", dt_runs),
+        Route("/api/daytrader/runs/{id}", dt_run),
+        Route("/api/daytrader/runs/{id}/stop", dt_stop, methods=["POST"]),
+        Route("/api/daytrader/file", dt_file),
+        Route("/api/daytrader/config", dt_config, methods=["GET", "POST"]),
         Route("/api/token", token_view),
         Route("/api/glossary", glossary_view),
         Route("/api/overview", overview),
@@ -1057,6 +1162,25 @@ def ai_checks(config_path: Path, sleep=time.sleep) -> None:
         sleep(15)
 
 
+def psychology_checks(config_path: Path, sleep=time.sleep) -> None:
+    """The Market psychology read at its times each day (config psychology.at); a time missed while the computer
+    slept is made up when it wakes."""
+    from zoneinfo import ZoneInfo
+
+    while True:
+        try:
+            c = Config.load(config_path)
+            pc = c.psychology
+            store = psychology.Store(c.log_dir)
+            now = datetime.now(timezone.utc)
+            if (pc.enabled and not psychology.running() and not psychology.failed_recently(store, now)
+                    and psychology.due(now, store.latest(), pc.at, ZoneInfo(pc.timezone))):
+                psychology.start(c, Path(config_path).parent, store)
+        except Exception as e:  # nothing here may stop the page
+            print(f"market psychology check failed: {e!r}", flush=True)
+        sleep(60)
+
+
 def _env_value(path: Path, name: str) -> str:
     """One value from .env as it is now ("" if it isn't there)."""
     try:
@@ -1093,6 +1217,7 @@ def serve(config_path: Path, host: str = "127.0.0.1", port: int = 8765, open_bro
     threading.Thread(target=morning_reports, args=(Path(config_path).resolve(),), daemon=True).start()
     threading.Thread(target=alert_checks, args=(Path(config_path).resolve(),), daemon=True).start()
     threading.Thread(target=ai_checks, args=(Path(config_path).resolve(),), daemon=True).start()
+    threading.Thread(target=psychology_checks, args=(Path(config_path).resolve(),), daemon=True).start()
     url = f"http://127.0.0.1:{port}/"
     print(f"paperbot web: {url}  (this computer only; Ctrl-C to stop)", flush=True)
     if open_browser:
