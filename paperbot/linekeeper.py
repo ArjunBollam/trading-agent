@@ -29,7 +29,7 @@ import os
 import re
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 from .features import Bar
@@ -55,6 +55,13 @@ CLOCK = "24h"
 # night on a Regular hours chart.) Lengths scale with the candle: a leg of at most 45 candles, points at least 8 candles
 # apart, lines dropped after 360 candles' worth of time.
 FRAMES = {"1m": (1, "24h"), "5m": (5, "rth:5"), "1h": (60, "rth:60"), "4h": (240, "rth:240")}
+# every keeper starts the day clean: on its first pass of a new day it takes its old lines off (not ones you moved). The
+# 1m and 5m keepers then draw only from that day's candles from the 9:30 ET open on (none before it, pre-market
+# included); the 1h and 4h ones redraw from their sessions of history, as an hour line needs more than one day.
+# Why: the owner, 2026-12-08: "clear all this clutter and start drawing fresh ... as soon as the 8:30 a.m. begins"
+# (8:30 Central = 9:30 ET).
+OPEN = time(9, 30)
+TODAY_ONLY = {"1m", "5m"}
 
 
 def is_keeper_id(did: str) -> bool:
@@ -236,6 +243,16 @@ class LineKeeper:
                         by_id.pop(did)
                 state[key] = {}
             state.setdefault(key, {})["clock"] = self.clock
+            day = now.astimezone(tz).date()
+            if state[key].get("day") != day.isoformat():
+                # a new day: its own lines go (not ones you moved), and so do the first points it had used up
+                for did, m in state[key].get("lines", {}).items():
+                    if did in by_id and _coords(by_id[did]) == m.get("at"):
+                        by_id.pop(did)
+                state[key] = {"clock": self.clock, "day": day.isoformat()}
+            if self.tf in TODAY_ONLY:
+                opening = datetime.combine(day, OPEN, tzinfo=tz)
+                bars = [b for b in bars if b.t >= opening]
             mine: dict = state[key].setdefault("lines", {})  # id -> {"side", "at": coords we wrote}
             gone: list = state[key].setdefault("gone", [])  # ids of lines you deleted or moved
             # what you did to them since: deleted ones stay deleted, moved ones are yours; either way their first point

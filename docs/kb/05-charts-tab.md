@@ -60,7 +60,7 @@ Second, tick and range charts and the footprint are built from IEX trades (live)
 | `qqe`, `sr`, `sqz`, `smc` | QQE, S/R breaks, squeeze, smart money (from regular-hours candles on minute charts ≤ 30m, so they match the dashboard) | off |
 | `candles` | Candle pattern labels (below) | **on**; also the toolbar **Candle patterns** switch for all charts |
 | `profile`, `vpvr`, `tpo`, `footprint` | Session volume profile, visible-range profile, TPO (regular hours, POC, value area, IB, single prints), volume footprint | off |
-| `auto` | Auto trend lines: through 3+ swing highs/lows (3 candles each side) no wick goes past, within 0.15 ATR, labelled with touches | off |
+| `auto` | Auto trend lines: through 3+ swing highs/lows (3 candles each side) no wick goes past, within 0.15 ATR, labelled with touches. On 1m-5m charts only from the last day's 9:30 ET open (since 2026-12-08, like the line keeper) | off |
 | `stages` | Break and retest marks on drawn lines | on |
 | `positions` | Robinhood positions: average-cost line (shares) or strike line (options) with P&L. Guard labels don't depend on it | on |
 
@@ -96,8 +96,11 @@ rising closes.
   (`ctdEdgeTime`); hourly and longer use the average pace (`ctdStep`). Until 2026-11-30 the average was used on minute
   charts too and counted last night's gap early in the day: 24h lines on a Regular-hours 1m chart shot up or down
   ~20× too fast past the newest candle, and every other-session line was dashed.
-- A trend line drawn on interval X is hidden on intervals more than 15× X (`ctdHidden`): a 1-minute line shows on 5m and
-  15m, not on 1h. **Line keeper lines** (`ctdIsKeeper`, ids `auto<n>[mh]-`) show only on charts of exactly their own
+- **Each interval has its own lines** (since 2026-12-08, `ctdHidden`): every line with a `tf` (trend lines, horizontal
+  lines and rays, yours and the keeper's) shows only on charts of exactly that interval; lines saved without one show
+  everywhere. The owner: "If I switch from 1 minute to 5 minutes, the lines from 1 minute should not appear in 5
+  minutes". (Before, your trend line showed on intervals up to 15× its own and horizontal lines everywhere.) A note
+  under the chart counts yours from other intervals. **Line keeper lines** (`ctdIsKeeper`, ids `auto<n>[mh]-`) show only on charts of exactly their own
   interval (since 2026-11-30: 1h and 4h lines piled onto each other's charts, steep and broken). Break/Retest marks
   are shown only for lines the chart shows (`ctdStageLabels`; before, a hidden line's breaks still put labels there).
 - **Candle clocks** (`trendlines.candle_clock`, `ctdCandleClock`): clock `"rth:60"` = one step per 60-minute candle of
@@ -114,6 +117,15 @@ rising closes.
 - **Risk** button: shares/contracts from account size, risk % (1%), entry and stop (defaults past the nearest line).
 
 ## The line keeper (`linekeeper.py`, `scan.line_keeper`): 1m; 5m, 1h and 4h on regular hours (since 2026-11-30)
+
+**Fresh every day from the open** (since 2026-12-08, `OPEN`, `TODAY_ONLY`): on each keeper's first pass of a new day
+(ET) it takes its old lines off (not ones you moved) and forgets its used-up points (`"day"` in its state). The 1m and
+5m keepers then draw only from that day's candles from 9:30 ET, so pre-market and overnight draw nothing and the first
+lines come once the session has its swing points (a 1m line needs ~8+ minutes). The 1h and 4h keepers redraw from their
+history (26 / 30 sessions), as an hour line needs more than a day. They run from 9:31, so their reset is at 9:31. Why:
+the owner's 09:09 SPY 1m chart, full of pre-market lines and labels: "clear all this clutter and start drawing fresh
+... as soon as the 8:30 a.m. begins" (Central). On 2026-12-08 at ~09:15 ET every keeper line was cleared by hand
+(backups `logs/drawings.json.bak-*`, `logs/linekeeper.json.bak-*`).
 
 Every minute (web service, `alert_checks`), on watchlist + held symbols (8 at most), on settled 1-minute candles from
 `live_minutes()` (last 180 candles): swing points 3 candles each side; the falling line from the top of the current leg

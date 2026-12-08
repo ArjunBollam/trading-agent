@@ -232,3 +232,23 @@ def test_a_midnight_candle_is_named_by_its_time_and_a_daily_one_by_its_date():
     assert "The 00:00 candle closed at 100.50" in track(line, night)[0].text
     days = [Bar(datetime(2026, 11, d, tzinfo=TZ), 99.5, 99.8, 99.4, 99.7 if d == 24 else 100.5, 1) for d in (24, 25)]
     assert "The Nov 25 candle closed at 100.50" in track(line, days)[0].text
+
+
+def test_auto_lines_on_1m_and_5m_start_at_the_9_30_open():
+    """The owner, 2026-12-08: start drawing fresh as the market opens. On 1-5 minute charts the lines through swing
+    points use only the last day's candles from 9:30 ET; the same candles pre-market draw none; 15m and up keep theirs."""
+    from paperbot import charting as ch
+    from paperbot.chartdata import ChartRequest, lines_on
+
+    def run(start: datetime, tf: str, size: int) -> list:
+        bars = [Bar(start + timedelta(minutes=size * i), b.o, b.h, b.l, b.c, b.v) for i, b in enumerate(zigzag())]
+        out = {"line_stages": {}, "auto_lines": []}
+        req = ChartRequest.from_json({"symbol": "SPY", "tf": tf, "auto_lines": True})
+        lines_on(out, bars, lambda i: int(bars[i].t.timestamp()), ch.Interval("m", size), req, [], TZ,
+                 bars[-1].t + timedelta(hours=1))
+        return [x for x in out["auto_lines"] if x["side"] == "resistance"]
+
+    assert not run(datetime(2026, 12, 8, 8, 0, tzinfo=TZ), "1m", 1)  # 8:00-8:31, pre-market
+    assert run(datetime(2026, 12, 8, 9, 30, tzinfo=TZ), "1m", 1)
+    assert not run(datetime(2026, 12, 8, 7, 0, tzinfo=TZ), "5m", 5)  # 7:00-9:35: most of it before 9:30
+    assert run(datetime(2026, 12, 8, 4, 0, tzinfo=TZ), "15m", 15)  # longer intervals: not cut at the open

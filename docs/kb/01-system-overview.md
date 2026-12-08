@@ -108,4 +108,4 @@ Web and charts:
 - `psychology.py` the Market psychology tab: reads StockTwits, Cboe put/call, Yahoo and Benzinga headlines, Reddit
   (with API keys) and pasted text twice a day, counts them, and has Claude summarise the crowd.
 
-Tests: `tests/` (611 tests) use a fake broker, scripted AI replies and recorded candles; no network.
+Tests: `tests/` (614 tests) use a fake broker, scripted AI replies and recorded candles; no network.

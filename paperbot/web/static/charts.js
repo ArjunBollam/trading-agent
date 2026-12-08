@@ -1483,14 +1483,14 @@ function ctdSeconds(tf) {
 // the line keeper's lines (paperbot/linekeeper.py: "auto1m-", "auto5m-", "auto1h-", "auto4h-")
 const ctdIsKeeper = (line) => /^auto\d+[mh]-/.test(String(line.id));
 
-// a line keeper's line shows on charts of its own interval only (the 1h lines on 1h, the 5m ones on 5m): each interval
-// has its own. A trend line you drew on a short interval isn't shown on one more than 15 times longer (a 5-minute line
-// across a 4-hour chart says nothing); horizontal lines show everywhere
+// every interval has its own lines: a line (trend, horizontal line or ray, yours or the line keeper's) shows only on
+// charts of the interval it was drawn on, so 1m lines never show on 5m and the other way round. Lines saved without an
+// interval (drawn before lines recorded one) show everywhere. Why: the owner, 2026-12-08: "every chart should be
+// independent. If I switch from 1 minute to 5 minutes, the lines from 1 minute should not appear in 5 minutes"
 function ctdHidden(v, line) {
-  if (line.kind !== "trend" || !line.tf) return false;
+  if (!line.tf) return false;
   const here = v.data.seconds || ctdSeconds(v.data.tf), drawn = ctdSeconds(line.tf);
-  if (ctdIsKeeper(line)) return here !== drawn;
-  return here > 0 && drawn > 0 && here > 15 * drawn; // a 1-minute line still shows on 5m and 15m
+  return here !== drawn;
 }
 
 // a trend line from another session's chart: on this one's candles it isn't straight (nights or extended hours it
@@ -1519,11 +1519,11 @@ function ctdCrosses(v, l) {
 }
 
 function ctdLineNotes(v) {
-  const lines = ctdLines(v.panel.symbol).filter((l) => l.kind === "trend");
+  const lines = ctdLines(v.panel.symbol);
   const hidden = lines.filter((l) => !ctdIsKeeper(l) && ctdHidden(v, l)).length;
   const other = [...new Set(lines.filter((l) => !ctdHidden(v, l) && ctdCrosses(v, l)).map((l) => ctdSessionOf(l.clock || "ext")))];
   const out = [];
-  if (hidden) out.push(`${hidden} trend line${hidden === 1 ? "" : "s"} drawn on a much shorter interval ${hidden === 1 ? "isn't" : "aren't"} shown here`);
+  if (hidden) out.push(`${hidden} line${hidden === 1 ? "" : "s"} you drew on other intervals ${hidden === 1 ? "isn't" : "aren't"} shown here: each interval shows only its own`);
   if (other.length) out.push(`Dashed lines were drawn on ${other.map((c) => `"${CTD_SESSION_NAMES[c]}"`).join(" or ")} whose hours differ from this chart's: they break where the two differ (the nights). Pick that session to see them in one piece`);
   return out;
 }

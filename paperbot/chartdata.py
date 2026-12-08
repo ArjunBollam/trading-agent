@@ -17,6 +17,7 @@ from .formula import combine, is_formula
 from .market import around_the_clock
 from .orderflow import Tape, Trade
 from .studies import compute
+from .linekeeper import OPEN
 from .trendlines import HOLIDAYS, auto_lines, line_from_json, track
 
 SYNTHETIC_ORIGIN = 946_684_800  # where charts that aren't drawn against time start their x axis (one step a minute)
@@ -302,10 +303,17 @@ def lines_on(out: dict, bars: list[Bar], stamp, iv: ch.Interval, req: ChartReque
                                        for x in track(line, closed)]
     if req.auto_lines:
         clock = "24h" if req.session == "24h" else "ext" if req.ext or iv.unit in "DWM" else "rth"
-        for a in auto_lines(closed, clock):
-            out["auto_lines"].append({"side": a.side, "t1": int(bars[a.i1].t.timestamp()), "p1": round(a.p1, 4),
-                                      "t2": int(bars[a.i2].t.timestamp()), "p2": round(a.p2, 4), "touches": a.touches,
-                                      "end": stamp(a.end), "broken": a.broken, "clock": clock})
+        # on 1-minute to 5-minute charts, from the last day's 9:30 ET open only (none from pre-market or earlier days),
+        # like the line keeper (linekeeper.TODAY_ONLY). The owner, 2026-12-08: "start drawing fresh ... as soon as the
+        # 8:30 a.m. begins" (Central)
+        start = 0
+        if iv.unit == "m" and iv.size <= 5 and closed:
+            opening = datetime.combine(closed[-1].t.date(), OPEN, tzinfo=closed[-1].t.tzinfo)
+            start = next((i for i, b in enumerate(closed) if b.t >= opening), len(closed))
+        for a in auto_lines(closed[start:], clock):
+            out["auto_lines"].append({"side": a.side, "t1": int(bars[start + a.i1].t.timestamp()), "p1": round(a.p1, 4),
+                                      "t2": int(bars[start + a.i2].t.timestamp()), "p2": round(a.p2, 4), "touches": a.touches,
+                                      "end": stamp(start + a.end), "broken": a.broken, "clock": clock})
 
 
 def closed_count(bars: list[Bar], iv: ch.Interval, now: datetime) -> int:
