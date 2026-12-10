@@ -21,7 +21,7 @@ const CT = {
 
 function ctPanel(symbol) {
   return { symbol, tf: "5m", type: "candles", ext: true, session: "ext", studies: [], sessions: null, box: null, reversal: 3, lines: 3, hl: false,
-    ov: { qqe: false, sr: false, sqz: false, smc: false, candles: true, profile: false, vpvr: false, tpo: false, footprint: false, auto: false,
+    ov: { qqe: false, sr: false, sqz: false, smc: false, candles: true, optflow: false, profile: false, vpvr: false, tpo: false, footprint: false, auto: false,
       stages: true, positions: true } };
 }
 
@@ -64,7 +64,7 @@ function ctRequest(p, extra = {}) {
   return {
     symbol: p.symbol, tf: p.tf, type: p.type, ext: p.session !== "rth", session: p.session, sessions: p.sessions, box: p.box,
     reversal: p.reversal, lines: p.lines,
-    high_low: p.hl, profile: p.ov.profile, tpo: p.ov.tpo, footprint: p.ov.footprint, auto_lines: !!p.ov.auto,
+    high_low: p.hl, profile: p.ov.profile, tpo: p.ov.tpo, footprint: p.ov.footprint, auto_lines: !!p.ov.auto, option_flow: !!p.ov.optflow,
     overlays: { qqe: p.ov.qqe, sr: p.ov.sr, sqz: p.ov.sqz, smc: p.ov.smc, candles: p.ov.candles },
     studies: p.studies.map((s) => ({ id: s.id, type: s.type, inputs: s.inputs })), ...extra,
   };
@@ -353,13 +353,30 @@ function ctView(i) {
     el.dataset.i = i;
     el.innerHTML = `<div class="ct-legend"><div class="ct-title"><b class="ct-sym"></b><span class="ct-tfl"></span><span class="ct-ohlc"></span></div>
       <div class="ct-studies-legend"></div></div><div class="ct-main"></div><div class="ct-panes"></div>
-      <div class="ct-note muted small"></div><div class="ct-loading" hidden>Loading…</div>`;
+      <div class="ct-note muted small"></div><div class="ct-loading" hidden>Loading…</div>
+      <div class="ct-flip" role="group" aria-label="Switch between 1-minute and 5-minute candles">
+        <button type="button" data-flip="1m" title="1-minute candles">‹ 1m</button><button type="button" data-flip="5m" title="5-minute candles">5m ›</button></div>`;
     el.addEventListener("mousedown", () => ctSetActive(i));
+    // the arrows on the chart's right: flip this chart between 1m and 5m in one click (the interval list still has every
+    // interval). Why: the owner, 2026-12-10: "quickly switch ... to a 5 minute chart or 1 minute chart back and forth"
+    // without picking from the dropdown each time.
+    $(".ct-flip", el).addEventListener("click", (e) => {
+      const tf = e.target.closest("[data-flip]")?.dataset.flip;
+      if (!tf) return;
+      ctSetActive(i);
+      if (ctActive().tf !== tf) ctApply({ tf, sessions: null });
+      ctFlipMark(CT.views[i]);
+    });
     CT.views[i] = { i, el, main: $(".ct-main", el), panesEl: $(".ct-panes", el), panes: new Map(), studySeries: [], seq: 0, loadedAt: 0 };
   }
   const v = CT.views[i];
   v.panel = CT.panels[i];
   return v;
+}
+
+// highlight the 1m/5m arrow of the interval chart v shows (neither, on any other interval)
+function ctFlipMark(v) {
+  for (const b of v.el.querySelectorAll(".ct-flip [data-flip]")) b.classList.toggle("on", b.dataset.flip === v.panel?.tf);
 }
 
 function ctRenderGrid() {
@@ -369,7 +386,7 @@ function ctRenderGrid() {
   grid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
   grid.dataset.n = CT.layout;
   const want = [];
-  for (let i = 0; i < CT.layout; i++) want.push(ctView(i).el);
+  for (let i = 0; i < CT.layout; i++) { want.push(ctView(i).el); ctFlipMark(CT.views[i]); }
   if (grid.children.length !== want.length || want.some((el, k) => grid.children[k] !== el)) grid.replaceChildren(...want);
   for (let i = CT.layout; i < CT.views.length; i++) if (CT.views[i]) { ctDestroy(CT.views[i]); CT.views[i].data = null; }
   want.forEach((el, k) => el.classList.toggle("active", k === CT.active && CT.layout > 1));
@@ -637,6 +654,16 @@ function ctCandleLabels(list, byTime) {
   return { labels, notes };
 }
 
+// big option trades (paperbot/optionflow.py) on the candle each happened in: calls under the candle, puts over it; one
+// label a candle and side, the biggest first ("Calls $329K sweep +2"), the hover lists each
+function ctOptionMarks(v, byTime) {
+  if (!v.panel.ov.optflow) return [];
+  return (v.data.option_flow?.labels || []).filter((x) => byTime.has(x.t)).map((x) => {
+    const color = x.call ? "#26a69a" : "#ef5350";
+    return { t: x.t, side: x.call ? "long" : "short", name: x.name, color, rank: -x.premium, text: x.text };
+  });
+}
+
 // QQE, S/R breaks, squeeze and smart money, drawn as on the dashboard (app.js OVERLAYS, smcShapes), and candle patterns
 function ctPaintOverlays(v) {
   const d = v.data, p = v.panel;
@@ -649,7 +676,7 @@ function ctPaintOverlays(v) {
   for (const id of ["qqe", "sr", "sqz"]) if (p.ov[id] && ov[id]) signals.push(...OVERLAYS[id].signals(ov).filter((s) => byTime.has(s.t)));
   const candles = p.ov.candles && ov.candles ? ctCandleLabels(ov.candles, byTime) : { labels: [], notes: [] };
   // line marks and the guard's events: one label per candle and side, however many lines that candle crossed
-  const marks = [...ctGroupMarks(ctdStageLabels(v, byTime)), ...ctGroupMarks(ctgLabels(v))];
+  const marks = [...ctGroupMarks(ctdStageLabels(v, byTime)), ...ctGroupMarks(ctgLabels(v)), ...ctGroupMarks(ctOptionMarks(v, byTime))];
   const used = new Map();
   const labels = [...signals, ...candles.labels, ...marks].sort((a, b) => a.t - b.t).map((s) => {
     const below = s.side === "long";
@@ -690,6 +717,7 @@ function ctLegend(v) {
   $(".ct-sym", el).textContent = p.symbol;
   const boxText = d?.box ? ` (${d.type === "kagi" ? "reversal" : "box"} ${num(d.box, d.box < 0.1 ? 4 : 2)})` : "";
   $(".ct-tfl", el).textContent = d ? ` · ${d.tf} · ${CT_TYPES[d.type]}${boxText}` : ` · ${p.tf}`;
+  ctFlipMark(v);
   if (!d || !d.bars.length) { $(".ct-ohlc", el).textContent = ""; $(".ct-studies-legend", el).innerHTML = ""; return; }
   const k = v.hover != null && v.index.has(v.hover) ? v.index.get(v.hover) : d.bars.length - 1;
   const b = d.bars[k], prev = d.bars[k - 1];
@@ -713,6 +741,11 @@ function ctLegend(v) {
 }
 
 function ctStudyLegend(s, k) {
+  if (s.type === "optvol") { // contracts traded in the candle; puts are drawn below zero but counted as they are
+    const [c, p] = s.outputs.map((o) => o.values[k]);
+    const n = (x) => (x == null ? "∅" : Math.round(Math.abs(x)).toLocaleString("en-US"));
+    return `<div class="ct-study-line">${esc(s.name)} <span style="color:${s.outputs[0].color}">Calls ${n(c)}</span> <span style="color:${s.outputs[1].color}">Puts ${n(p)}</span></div>`;
+  }
   const vals = s.outputs.map((o) => {
     const val = o.values[k];
     return `<span style="color:${o.color}">${val == null ? "∅" : Math.abs(val) >= 1e5 ? fmtVol(val) : num(val, Math.abs(val) < 10 ? 3 : 2)}</span>`;
@@ -1483,14 +1516,14 @@ function ctdSeconds(tf) {
 // the line keeper's lines (paperbot/linekeeper.py: "auto1m-", "auto5m-", "auto1h-", "auto4h-")
 const ctdIsKeeper = (line) => /^auto\d+[mh]-/.test(String(line.id));
 
-// a line keeper's line shows on charts of its own interval only (the 1h lines on 1h, the 5m ones on 5m): each interval
-// has its own. A trend line you drew on a short interval isn't shown on one more than 15 times longer (a 5-minute line
-// across a 4-hour chart says nothing); horizontal lines show everywhere
+// every interval has its own lines: a line (trend, horizontal line or ray, yours or the line keeper's) shows only on
+// charts of the interval it was drawn on, so 1m lines never show on 5m and the other way round. Lines saved without an
+// interval (drawn before lines recorded one) show everywhere. Why: the owner, 2026-12-08: "every chart should be
+// independent. If I switch from 1 minute to 5 minutes, the lines from 1 minute should not appear in 5 minutes"
 function ctdHidden(v, line) {
-  if (line.kind !== "trend" || !line.tf) return false;
+  if (!line.tf) return false;
   const here = v.data.seconds || ctdSeconds(v.data.tf), drawn = ctdSeconds(line.tf);
-  if (ctdIsKeeper(line)) return here !== drawn;
-  return here > 0 && drawn > 0 && here > 15 * drawn; // a 1-minute line still shows on 5m and 15m
+  return here !== drawn;
 }
 
 // a trend line from another session's chart: on this one's candles it isn't straight (nights or extended hours it
@@ -1519,11 +1552,11 @@ function ctdCrosses(v, l) {
 }
 
 function ctdLineNotes(v) {
-  const lines = ctdLines(v.panel.symbol).filter((l) => l.kind === "trend");
+  const lines = ctdLines(v.panel.symbol);
   const hidden = lines.filter((l) => !ctdIsKeeper(l) && ctdHidden(v, l)).length;
   const other = [...new Set(lines.filter((l) => !ctdHidden(v, l) && ctdCrosses(v, l)).map((l) => ctdSessionOf(l.clock || "ext")))];
   const out = [];
-  if (hidden) out.push(`${hidden} trend line${hidden === 1 ? "" : "s"} drawn on a much shorter interval ${hidden === 1 ? "isn't" : "aren't"} shown here`);
+  if (hidden) out.push(`${hidden} line${hidden === 1 ? "" : "s"} you drew on other intervals ${hidden === 1 ? "isn't" : "aren't"} shown here: each interval shows only its own`);
   if (other.length) out.push(`Dashed lines were drawn on ${other.map((c) => `"${CTD_SESSION_NAMES[c]}"`).join(" or ")} whose hours differ from this chart's: they break where the two differ (the nights). Pick that session to see them in one piece`);
   return out;
 }

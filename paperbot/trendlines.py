@@ -282,7 +282,7 @@ def swings(bars: list[Bar], n: int = 3) -> tuple[list[int], list[int]]:
 
 
 def auto_lines(bars: list[Bar], clock: str = "ext", n: int = 3, min_touches: int = 3, tol_atr: float = 0.15,
-               most: int = 3) -> list[AutoLine]:
+               most: int = 3, first: int = 0) -> list[AutoLine]:
     """Lines through swing highs (and lows) that touch at least `min_touches` of them, within a tolerance of
     `tol_atr` ATRs, with no candle's high (low) going past them, wicks included, from the first touch to the last.
     The ones with the most touches, newest first, at most `most` each side."""
@@ -291,6 +291,7 @@ def auto_lines(bars: list[Bar], clock: str = "ext", n: int = 3, min_touches: int
     atr = _atr(bars)
     clk = [market_clock(b.t, clock) for b in bars]
     highs, lows = swings(bars, n)
+    highs, lows = [k for k in highs if k >= first], [k for k in lows if k >= first]  # swing points from candle `first` on
     out: list[AutoLine] = []
     for side, piv, val in (("resistance", highs[-40:], lambda b: b.h), ("support", lows[-40:], lambda b: b.l)):
         sign = 1 if side == "resistance" else -1

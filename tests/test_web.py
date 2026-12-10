@@ -178,3 +178,13 @@ def test_every_chart_box_the_script_uses_is_on_the_page():
     missing = sorted({i for i in used if f'id="{i}"' not in html and i not in made_by_script})
     assert missing == []
     assert len(re.findall(r'\$\("#(ct-[\w-]+|al-[\w-]+)"\)', charts)) >= 40
+
+
+def test_every_chart_has_the_1m_5m_arrows():
+    """The owner flips a chart between 1m and 5m with the arrows on its right (2026-12-10), not only the dropdown."""
+    from paperbot.web.server import STATIC
+
+    charts, css = (STATIC / "charts.js").read_text(), (STATIC / "app.css").read_text()
+    assert 'data-flip="1m"' in charts and 'data-flip="5m"' in charts and "‹ 1m" in charts and "5m ›" in charts
+    assert "ctApply({ tf, sessions: null })" in charts.split('class="ct-flip"')[1].split("CT.views[i] =")[0]
+    assert ".ct-flip {" in css and ".ct-flip button.on" in css

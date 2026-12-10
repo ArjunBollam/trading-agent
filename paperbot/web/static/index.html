@@ -9,6 +9,10 @@
   <script src="/static/app.js?v={{V}}" defer></script>
   <script src="/static/charts.js?v={{V}}" defer></script>
   <script src="/static/tlsim.js?v={{V}}" defer></script>
+  <script src="/static/daytrader.js?v={{V}}" defer></script>
+  <script src="/static/daytrader-guide.js?v={{V}}" defer></script>
+  <script src="/static/psychology.js?v={{V}}" defer></script>
+  <script src="/static/insiders.js?v={{V}}" defer></script>
 </head>
 <body>
   <header class="top">
@@ -21,6 +25,9 @@
       <button data-tab="audit">Audit</button>
       <button data-tab="alerts">Alerts<span class="dot" id="alerts-dot" hidden></span></button>
       <button data-tab="tlsim">Trend line sim</button>
+      <button data-tab="daytrader">Day trader</button>
+      <button data-tab="psychology">Market psychology</button>
+      <button data-tab="insiders">Insider sells</button>
       <button data-tab="patterns">Patterns</button>
       <button data-tab="settings">Settings</button>
       <button data-tab="bot">Paper bot</button>
@@ -98,6 +105,7 @@
             <label title="Market profile: a letter for each half hour at every price it traded (regular hours)"><input type="checkbox" data-ov="tpo"> TPO</label>
             <label title="Volume sold at the bid and bought at the offer at each price, from IEX trades (zoom in to read it)"><input type="checkbox" data-ov="footprint"> Volume footprint</label>
             <hr>
+            <label title="A pane under the chart with how many call and put contracts traded in each candle (calls above zero, puts below), and a label on the candle of each big option sweep (one order filled on 3+ exchanges at once, $250K or more; the 30 biggest a day). Alpaca's option trades, the last 3 sessions, minute charts up to 1 hour. Hover a label for the contract, size and price"><input type="checkbox" data-ov="optflow"> Options volume and big trades</label>
             <label title="Lines through 3 or more swing highs or lows that no candle's wick goes through"><input type="checkbox" data-ov="auto"> Auto trend lines</label>
             <label title="Each drawn line's break, retest and outcome, on closed candles"><input type="checkbox" data-ov="stages"> Break and retest marks</label>
             <label title="Your Robinhood positions in this symbol (from the scanner): average cost, or the option's strike"><input type="checkbox" data-ov="positions"> Positions</label>
@@ -429,6 +437,80 @@
         <span class="muted">Alert: phone + log. Log: log only. Off: not checked. Changes apply to a running scan within one check.</span>
       </div>
       <div id="pat-list" class="pat-list"></div>
+    </section>
+
+    <!-- Day trader: the day-trader-skill tools in .claude/skills (daytrader.js) -->
+    <section id="tab-daytrader" class="tab">
+      <div class="panel dt-top">
+        <div class="dt-intro">
+          <div class="dt-title"><h2>Day trader</h2>
+            <button id="dt-guide-btn" class="ghost small" title="A step-by-step tour of this page">Guide</button>
+            <label class="small muted dt-guide-toggle"><input type="checkbox" id="dt-guide-auto-top" class="dt-guide-auto"> Show the guide when this page opens</label>
+          </div>
+          <p class="muted small">Every command of the ten day-trader-skill tools, with every option. Free Yahoo, SEC and House data; stocks, long side only.
+            <b>Paper only: nothing on this page places an order.</b> Times are New York (ET); Central is an hour earlier.</p>
+        </div>
+        <div id="dt-flow" class="dt-flow"></div>
+      </div>
+      <div class="dt-grid">
+        <aside id="dt-skills" class="panel dt-skills"></aside>
+        <div class="dt-main">
+          <div id="dt-skill" class="panel dt-skill"><p class="muted">Loading the tools…</p></div>
+          <div class="panel">
+            <div class="panel-head"><h3>Output</h3><code id="dt-out-title" class="dt-out-title"></code><span class="small" id="dt-out-note"></span></div>
+            <pre id="dt-output" class="code console dt-output">Run a command to see its output here.</pre>
+          </div>
+        </div>
+        <div class="dt-side">
+          <div id="dt-config" class="panel"></div>
+          <div id="dt-runs" class="panel"></div>
+          <div id="dt-files" class="panel"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Market psychology: what traders online are saying, read twice a day (psychology.js, paperbot/psychology.py) -->
+    <section id="tab-psychology" class="tab">
+      <div class="panel psy-top">
+        <div>
+          <h2>Market psychology</h2>
+          <p class="muted small">What traders on Reddit, Facebook and StockTwits are saying, with Cboe's put/call ratios and the headlines.
+            Numbers are counted by code; the words are Claude's, checked against what it read. Information only: it says what the crowd thinks, not what to trade.</p>
+          <div class="small muted" id="psy-meta"></div>
+        </div>
+        <div class="psy-actions"><button class="primary" id="psy-refresh">Read now</button><div class="small" id="psy-status"></div></div>
+      </div>
+      <div class="psy-grid">
+        <div id="psy-main"><div class="panel muted">Loading…</div></div>
+        <div class="psy-side-col">
+          <div class="panel"><h3>Paste from Reddit or Facebook</h3>
+            <p class="muted small">Open the thread or group, select all (⌘A), copy (⌘C) and paste here. Every line of four or more words
+              counts; buttons, counters and repeats are left out. A paste counts in the reads for <span id="psy-paste-hours">36</span> h.</p>
+            <select id="psy-paste-src"></select>
+            <textarea id="psy-paste-text" rows="6" autocomplete="off" placeholder="Paste posts and comments here"></textarea>
+            <div class="psy-paste-go"><button class="primary" id="psy-paste-add">Add</button><span class="muted small" id="psy-paste-len"></span></div>
+            <div id="psy-pastes" class="psy-pastes"></div>
+          </div>
+          <div id="psy-side"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Insider sells: company insiders' sales and purchases from SEC Form 4 filings (insiders.js, paperbot/insiders.py) -->
+    <section id="tab-insiders" class="tab">
+      <div class="panel psy-top">
+        <div>
+          <h2>Insider sells</h2>
+          <p class="muted small">What company insiders (officers, directors and owners of 10% or more) sold and bought, from the Form 4s they
+            filed with the SEC that day. Only sales and purchases count (code S and P); awards, option exercises, shares withheld for tax and gifts
+            are counted apart. Each price is checked against that day's candle; the totals are of checked lines.
+            Information only: an insider's sale is often planned months ahead (10b5-1) or pays taxes, and says little about the stock.</p>
+          <div class="small muted" id="ins-meta"></div>
+        </div>
+        <div class="psy-actions"><select id="ins-day" title="The day the filings reached the SEC"></select>
+          <button class="primary" id="ins-refresh">Read now</button><div class="small" id="ins-status"></div></div>
+      </div>
+      <div id="ins-main"><div class="panel muted">Loading…</div></div>
     </section>
 
     <!-- Settings -->

@@ -29,7 +29,7 @@ import os
 import re
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 from .features import Bar
@@ -55,6 +55,13 @@ CLOCK = "24h"
 # night on a Regular hours chart.) Lengths scale with the candle: a leg of at most 45 candles, points at least 8 candles
 # apart, lines dropped after 360 candles' worth of time.
 FRAMES = {"1m": (1, "24h"), "5m": (5, "rth:5"), "1h": (60, "rth:60"), "4h": (240, "rth:240")}
+# every keeper starts the day clean: on its first pass of a new day it takes its old lines off (not ones you moved). The
+# 1m and 5m keepers then draw only from that day's candles from the 9:30 ET open on (none before it, pre-market
+# included); the 1h and 4h ones redraw from their sessions of history, as an hour line needs more than one day.
+# Why: the owner, 2026-12-08: "clear all this clutter and start drawing fresh ... as soon as the 8:30 a.m. begins"
+# (8:30 Central = 9:30 ET).
+OPEN = time(9, 30)
+TODAY_ONLY = {"1m", "5m"}
 
 
 def is_keeper_id(did: str) -> bool:
@@ -83,10 +90,12 @@ def _at(t: datetime, a: Bar, pa: float, b: Bar, pb: float, clock: str = CLOCK) -
     return pa + (pb - pa) * (c - ca) / (cb - ca)
 
 
-def current_lines(bars: list[Bar], used: dict[str, set[int]] | None = None, step: int = 1, clock: str = CLOCK
-                  ) -> dict[str, Fit]:
+def current_lines(bars: list[Bar], used: dict[str, set[int]] | None = None, step: int = 1, clock: str = CLOCK,
+                  since: datetime | None = None) -> dict[str, Fit]:
     """The latest down line and up line on these 1-minute candles (settled ones only), if there's one each side, not
-    starting from a point in `used` ({"down": {epoch seconds}, "up": ...}: first points of lines already broken)."""
+    starting from a point in `used` ({"down": {epoch seconds}, "up": ...}: first points of lines already broken).
+    With `since`, a line's points are swing points from then on only; the candles before it still count as the swing
+    points' left side (so the 9:31 low can be one)."""
     used = used or {}
     bars = bars[-WINDOW:]
     if len(bars) < 2 * SWING + MIN_GAP:
@@ -94,6 +103,8 @@ def current_lines(bars: list[Bar], used: dict[str, set[int]] | None = None, step
     ranges = [b.h - b.l for b in bars]
     tol = TOUCH_ATR * sum(ranges) / len(ranges)
     highs, lows = swings(bars, SWING)
+    if since is not None:
+        highs, lows = [k for k in highs if bars[k].t >= since], [k for k in lows if bars[k].t >= since]
     out = {}
     for side, piv in (("down", highs), ("up", lows)):
         sign = 1 if side == "down" else -1  # +1: price stays under the line
@@ -236,6 +247,16 @@ class LineKeeper:
                         by_id.pop(did)
                 state[key] = {}
             state.setdefault(key, {})["clock"] = self.clock
+            day = now.astimezone(tz).date()
+            if state[key].get("day") != day.isoformat():
+                # a new day: its own lines go (not ones you moved), and so do the first points it had used up
+                for did, m in state[key].get("lines", {}).items():
+                    if did in by_id and _coords(by_id[did]) == m.get("at"):
+                        by_id.pop(did)
+                state[key] = {"clock": self.clock, "day": day.isoformat()}
+            # 1m and 5m: lines through that day's swing points from the open only (the candles before it are the
+            # swing points' left side; before 9:30 there are none, so nothing is drawn pre-market)
+            opening = datetime.combine(day, OPEN, tzinfo=tz) if self.tf in TODAY_ONLY else None
             mine: dict = state[key].setdefault("lines", {})  # id -> {"side", "at": coords we wrote}
             gone: list = state[key].setdefault("gone", [])  # ids of lines you deleted or moved
             # what you did to them since: deleted ones stay deleted, moved ones are yours; either way their first point
@@ -265,7 +286,7 @@ class LineKeeper:
                 side, t1 = _parse_id(g)
                 if side:
                     used[side].add(t1)
-            fits = current_lines(bars, used, self.step, self.clock)
+            fits = current_lines(bars, used, self.step, self.clock, opening)
             for side in ("down", "up"):
                 fit = fits.get(side)
                 if fit is None:

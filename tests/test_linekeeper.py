@@ -241,3 +241,62 @@ def test_a_broken_line_says_when_it_broke_once_and_the_page_keeps_it(tmp_path):
     assert "broke" not in store.save("SPY", [{k: v for k, v in down.items() if k != "broke"}], TZ)[0]
     # a break before the line's second point isn't one: refused
     assert "broke" not in store.save("SPY", [{**down, "broke": down["t2"] - 60}], TZ)[0]
+
+
+def shifted(bars: list[Bar], by: timedelta) -> list[Bar]:
+    return [Bar(b.t + by, b.o, b.h, b.l, b.c, b.v) for b in bars]
+
+
+def test_each_day_starts_clean_and_draws_only_from_the_9_30_open(tmp_path):
+    """The owner, 2026-12-08: clear the clutter and start drawing fresh as the market opens. On its first pass of a new
+    day the keeper takes its old lines off (not one you moved); the 1m and 5m keepers then draw only from that day's
+    candles from 9:30 ET on, so the pre-market draws nothing."""
+    import json
+
+    from paperbot.linekeeper import TODAY_ONLY
+
+    k, store = LineKeeper(tmp_path), Drawings(tmp_path / "drawings.json")
+    k.run("SPY", path(FALLING), TZ, at(25))
+    old = store.get("SPY")
+    assert len(old) == 1
+    moved = {**old[0], "id": PREFIX + "dmine-1", "p1": 104.0}
+    store.save("SPY", old + [moved], TZ)
+    # Monday Nov 30, 9:14: the same shape, but pre-market (8:00-8:24) -> Friday's line goes, nothing new is drawn
+    monday = datetime(2026, 11, 30, 8, 0, tzinfo=TZ) - T0
+    k.run("SPY", shifted(path(FALLING), monday), TZ, datetime(2026, 11, 30, 9, 14, 30, tzinfo=TZ))
+    assert [d["id"] for d in store.get("SPY")] == [moved["id"]]  # yours stays
+    assert json.loads((tmp_path / "linekeeper.json").read_text())["SPY"]["day"] == "2026-11-30"
+    # the same shape from 10:00 on Monday is drawn
+    after_open = datetime(2026, 11, 30, 10, 0, tzinfo=TZ) - T0
+    said = k.run("SPY", shifted(path(FALLING), monday) + shifted(path(FALLING), after_open), TZ,
+                 datetime(2026, 11, 30, 10, 25, 30, tzinfo=TZ))
+    assert said == ["SPY: drew 1m down line from 10:05 (2 touches)"]
+    new = [d for d in store.get("SPY") if d["id"] != moved["id"]]
+    assert len(new) == 1 and new[0]["t1"] == int(datetime(2026, 11, 30, 10, 5, tzinfo=TZ).timestamp())
+    assert TODAY_ONLY == {"1m", "5m"}
+
+
+def test_the_5m_keeper_draws_nothing_from_before_the_open(tmp_path):
+    def five(start: datetime) -> list[Bar]:
+        return [Bar(start + timedelta(minutes=5 * i), b.o, b.h, b.l, b.c, b.v) for i, b in enumerate(path(FALLING))]
+
+    pre = five(datetime(2026, 11, 30, 4, 0, tzinfo=TZ))  # 4:00-6:00, all pre-market
+    assert LineKeeper(tmp_path, "5m").run("SPY", pre, TZ, datetime(2026, 11, 30, 9, 31, tzinfo=TZ)) == []
+    # the same candles from the 9:30 open are drawn
+    said = LineKeeper(tmp_path / "x", "5m").run("SPY", five(datetime(2026, 11, 30, 9, 30, tzinfo=TZ)), TZ,
+                                                 datetime(2026, 11, 30, 11, 40, tzinfo=TZ))
+    assert said and said[0].startswith("SPY: drew 5m down line")
+
+
+def test_a_line_can_start_at_the_9_31_low():
+    """2026-12-08 09:38: no 1m line on SPY after the open. Cutting off the candles before 9:30 left the 9:31 low without
+    the 3 candles a swing point needs on its left, and too few candles for any line. The earlier candles now count as
+    its left side; only the line's points must be from 9:30 on."""
+    rising = [(0, 100.0), (5, 97.0), (10, 99.5), (17, 98.0), (24, 100.0)]  # lows at minute 5 and a higher one at 17
+    bars = shifted(path(rising), datetime(2026, 12, 8, 9, 26, tzinfo=TZ) - T0)  # minute 5 = 9:31
+    opening = datetime(2026, 12, 8, 9, 30, tzinfo=TZ)
+    assert not current_lines([b for b in bars if b.t >= opening]).get("up")  # the old cut: nothing
+    up = current_lines(bars, since=opening)["up"]
+    assert up.a.t == datetime(2026, 12, 8, 9, 31, tzinfo=TZ)
+    # swing points from before the open don't start lines
+    assert not current_lines(bars, since=datetime(2026, 12, 8, 9, 32, tzinfo=TZ)).get("up")

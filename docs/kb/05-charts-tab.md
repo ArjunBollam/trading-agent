@@ -32,6 +32,11 @@ Second, tick and range charts and the footprint are built from IEX trades (live)
 
 - **Intervals**: 1s-30s, minutes, hours, D/W/M, ticks (10T/100T/1000T), ranges (R0.25...), custom (7m, 90s, 250T).
   Intraday candles line up from each session's open (4:00, 9:30 regular-only, midnight for 24h).
+- **1m ⇄ 5m arrows** (since 2026-12-10, `.ct-flip` in `ctView`): every chart has two small buttons, `‹ 1m` and `5m ›`,
+  at the right of the chart, half-way down, just left of the price scale. One click flips that chart between 1-minute and
+  5-minute candles, keeping its symbol, session and indicators. The highlighted button is the interval showing. The interval
+  dropdown still has every interval. They're hidden on 12- and 16-chart layouts. Why: the owner, 2026-12-10, wanted to
+  "quickly switch ... to a 5 minute chart or 1 minute chart back and forth" without the dropdown each time.
 - **Sessions** (`session`): `rth` 9:30-16:00, `ext` 4:00-20:00 (default), `24h` around the clock.
 - **Types**: candles, hollow, bars, line, area, baseline, volume candles, Heikin Ashi, Renko, line break, Kagi, point &
   figure (box sizes default to ATR(14)). Renko/line break/Kagi/P&F have no time axis (`NO_TIME`).
@@ -59,8 +64,9 @@ Second, tick and range charts and the footprint are built from IEX trades (live)
 |---|---|---|
 | `qqe`, `sr`, `sqz`, `smc` | QQE, S/R breaks, squeeze, smart money (from regular-hours candles on minute charts ≤ 30m, so they match the dashboard) | off |
 | `candles` | Candle pattern labels (below) | **on**; also the toolbar **Candle patterns** switch for all charts |
+| `optflow` | **Options volume and big trades** (`optionflow.py`, request `option_flow`): a pane "Options volume" (calls above 0, puts below, contracts per candle) and labels for big option sweeps on the candle each began in. Minute charts up to 1h, the last 3 sessions | off |
 | `profile`, `vpvr`, `tpo`, `footprint` | Session volume profile, visible-range profile, TPO (regular hours, POC, value area, IB, single prints), volume footprint | off |
-| `auto` | Auto trend lines: through 3+ swing highs/lows (3 candles each side) no wick goes past, within 0.15 ATR, labelled with touches | off |
+| `auto` | Auto trend lines: through 3+ swing highs/lows (3 candles each side) no wick goes past, within 0.15 ATR, labelled with touches. On 1m-5m charts only through swing points from the last day's 9:30 ET open, earlier candles as their left side (since 2026-12-08, like the line keeper) | off |
 | `stages` | Break and retest marks on drawn lines | on |
 | `positions` | Robinhood positions: average-cost line (shares) or strike line (options) with P&L. Guard labels don't depend on it | on |
 
@@ -96,8 +102,11 @@ rising closes.
   (`ctdEdgeTime`); hourly and longer use the average pace (`ctdStep`). Until 2026-11-30 the average was used on minute
   charts too and counted last night's gap early in the day: 24h lines on a Regular-hours 1m chart shot up or down
   ~20× too fast past the newest candle, and every other-session line was dashed.
-- A trend line drawn on interval X is hidden on intervals more than 15× X (`ctdHidden`): a 1-minute line shows on 5m and
-  15m, not on 1h. **Line keeper lines** (`ctdIsKeeper`, ids `auto<n>[mh]-`) show only on charts of exactly their own
+- **Each interval has its own lines** (since 2026-12-08, `ctdHidden`): every line with a `tf` (trend lines, horizontal
+  lines and rays, yours and the keeper's) shows only on charts of exactly that interval; lines saved without one show
+  everywhere. The owner: "If I switch from 1 minute to 5 minutes, the lines from 1 minute should not appear in 5
+  minutes". (Before, your trend line showed on intervals up to 15× its own and horizontal lines everywhere.) A note
+  under the chart counts yours from other intervals. **Line keeper lines** (`ctdIsKeeper`, ids `auto<n>[mh]-`) show only on charts of exactly their own
   interval (since 2026-11-30: 1h and 4h lines piled onto each other's charts, steep and broken). Break/Retest marks
   are shown only for lines the chart shows (`ctdStageLabels`; before, a hidden line's breaks still put labels there).
 - **Candle clocks** (`trendlines.candle_clock`, `ctdCandleClock`): clock `"rth:60"` = one step per 60-minute candle of
@@ -114,6 +123,19 @@ rising closes.
 - **Risk** button: shares/contracts from account size, risk % (1%), entry and stop (defaults past the nearest line).
 
 ## The line keeper (`linekeeper.py`, `scan.line_keeper`): 1m; 5m, 1h and 4h on regular hours (since 2026-11-30)
+
+**Fresh every day from the open** (since 2026-12-08, `OPEN`, `TODAY_ONLY`): on each keeper's first pass of a new day
+(ET) it takes its old lines off (not ones you moved) and forgets its used-up points (`"day"` in its state). The 1m and
+5m keepers then draw lines only through that day's swing points from 9:30 ET (`current_lines(..., since=)`); the
+candles before 9:30 still count as a swing point's left side, so the 9:31 low can be one (a first version cut them off:
+at 09:38 on 12-08 the owner saw no 1m line, as the 9:31 low lacked the 3 candles on its left and 14 candles were needed
+for any line). Pre-market and overnight draw nothing. A line needs two swing points 8+ minutes apart, each confirmed 3
+candles later, so the first 1m line comes 10-20 minutes after the open at the earliest, later if price runs one way
+without a pullback. The 1h and 4h keepers redraw from their
+history (26 / 30 sessions), as an hour line needs more than a day. They run from 9:31, so their reset is at 9:31. Why:
+the owner's 09:09 SPY 1m chart, full of pre-market lines and labels: "clear all this clutter and start drawing fresh
+... as soon as the 8:30 a.m. begins" (Central). On 2026-12-08 at ~09:15 ET every keeper line was cleared by hand
+(backups `logs/drawings.json.bak-*`, `logs/linekeeper.json.bak-*`).
 
 Every minute (web service, `alert_checks`), on watchlist + held symbols (8 at most), on settled 1-minute candles from
 `live_minutes()` (last 180 candles): swing points 3 candles each side; the falling line from the top of the current leg
@@ -199,3 +221,30 @@ retry without `strict`.
 - Shared label renderer: `ChartLabels` in app.js (`{t, price, below, name, color, room, compact}`).
 - Toolbar (left to right): symbol, interval, type, session, Indicators, drawing tools, Magnet, colour, Delete line, Line
   alert, Risk, **Candle patterns switch**, Overlays ▾, layout, Replay, ... ("Alert all lines" was removed Nov 28).
+  On each chart: the `‹ 1m` / `5m ›` arrows (`.ct-flip`) at its right edge.
+
+## Options volume and big trades (`optionflow.py`, since 2026-12-08)
+
+Asked for after the owner checked TrendSpider's post about $328,000 of NVDA $145 calls (expiring Dec 11) at 9:47 ET.
+Overlays ▾ "Options volume and big trades" (`p.ov.optflow`, saved with the chart); the request's `option_flow`.
+
+- **Data**: Alpaca's option contracts (paper trading API, active and expired, paged), 1-minute option candles and option
+  trades: the options tape (OPRA) as Alpaca's free plan serves it. The chart's note names it and gives the newest option
+  minute ("newest 16:14 ET"), which says how late it is (the delay on the free plan wasn't measured: the market was closed
+  when this was built).
+- **Contracts**: calls and puts expiring from the day to 10 days after it, strikes within 12% of that day's first
+  regular-hours price (NVDA ~274 contracts, SPY ~2,200). The last 3 sessions of the chart.
+- **Pane**: a built-in study (`id` "optvol", `pane` "optvol"): contracts traded in each candle's minutes, calls up,
+  puts down; 0 in option hours (9:30-16:15) with nothing traded, blank outside them. Legend "Calls 7,563 Puts 3,049".
+- **Big trades**: prints of one contract each within 50 ms of the last are one order; filled on 3+ exchanges it's a
+  **sweep**. Sweeps of $250K+ premium, the 30 biggest a day, label "Calls $329K sweep" (calls under the candle, puts
+  over), on the candle the order began in or nowhere (never moved). Grouped one label a candle and side (`ctGroupMarks`,
+  "+N"); the hover gives time, size, contract, price, premium, prints, exchanges, milliseconds, and says the tape doesn't
+  tell who traded or whether it was bought or sold. A first version took the day's 20 biggest orders of any kind and
+  missed the NVDA sweep (192 orders of $100K+ that day, many big put blocks).
+- **Speed**: read in the background (2 days at once): the chart says "still reading Dec 8 ..." and fills in as it
+  reloads. Each busy contract-minute ($250K+) is read print by print (SPY: ~3,000 a day, ~2 minutes). Finished days are
+  saved in `logs/optionflow/` and never read again; today is read again each minute (the newest minute twice).
+- Checked live on 2026-12-08: NVDA 1m, the 09:47 candle has "Calls $329K sweep", hover "4,272 Dec 11 $145 calls at
+  $0.77, $328,944, 63 prints on 20 exchanges in 41 ms (a sweep)"; the pane shows calls 7,563 and puts 3,049 there.
+  Not in the signal audit (`claims.py`): the labels are the tape's own numbers, not an indicator's reading.
