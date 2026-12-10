@@ -522,3 +522,22 @@ def test_the_newest_minutes_are_robinhoods_live_candles_not_iex():
     assert {b.v for b in got if b.t.date() == now.date() and b.t.hour < 4} == {500.0}
     assert {b.v for b in got if b.t.date() == now.date() and time(4) <= b.t.time() and b.t < cut} == {1000.0}
     assert {b.v for b in got if b.t >= cut} == {500.0}
+
+
+def test_minute_candles_are_4_to_20_even_when_the_tape_has_the_night():
+    """Since 2026-12-07 the SIP has the overnight market's candles too (20:00-4:00). They put 20:00 and 00:00 candles on
+    the "Extended 4:00-20:00" chart (SPY 4h: a 18:46 high and a 20:00 low taken for swing points) and doubled
+    Robinhood's overnight candles on 24-hour charts. Market.minutes keeps 4:00-20:00 only."""
+    from paperbot.market import Market
+
+    tue, wed = datetime(2026, 12, 8, tzinfo=TZ), datetime(2026, 12, 9, tzinfo=TZ)
+
+    class Tape:
+        def bars(self, symbol, tf, start, end, feed, tz):  # every minute of the clock, 00:00 to 23:59
+            return [b for b in one_minute(tue, wed + timedelta(days=1), 1000.0) if start <= b.t < end]
+
+    m = Market(Tape(), TZ, now=lambda: wed + timedelta(hours=12))
+    got, _ = m.minutes("SPY", 2)
+    assert got and all(time(4) <= b.t.time() < time(20) for b in got)
+    assert {b.t.date() for b in got} == {tue.date(), wed.date()}
+    assert min(b.t for b in got if b.t.date() == tue.date()).hour == 4 and max(b.t for b in got) <= wed + timedelta(hours=12)

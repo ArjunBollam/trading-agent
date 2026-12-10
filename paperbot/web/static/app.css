@@ -491,6 +491,8 @@ nav .dot[hidden] { display: none; }
 .ct-flip button { padding: 3px 8px; font-size: 12px; border: 0; border-radius: 0; background: #1e222d; color: #d1d4dc; cursor: pointer; }
 .ct-flip button:hover { background: #2a2e39; }
 .ct-flip button.on { background: var(--accent); color: #fff; }
+.ct-flip button:disabled { color: #4a4f5c; cursor: default; background: #1e222d; }
+.ct-flip [data-step] { font-size: 14px; padding: 1px 8px; }
 .ct-grid[data-n="12"] .ct-flip, .ct-grid[data-n="16"] .ct-flip { display: none; }
 .err-text { color: #fca5a5; }
 .ct-watch { flex: none; width: 250px; display: flex; flex-direction: column; gap: 8px; background: var(--panel); border: 1px solid var(--line);

@@ -17,6 +17,11 @@ AI read, Trend line sim live):
 | The newest 16 minutes | Robinhood's live 1-minute candles (refreshed every `LIVE_SECONDS` = 10 s); IEX only when Robinhood isn't connected, fails, or its newest candle is > 5 min old (`Market._live_minutes`). `Market.live_feed(sym)` says which |
 | Overnight 20:00-4:00 (24-hour session) | Robinhood's 24-hour market (`Market.night`), Sun 20:00-Fri 20:00 |
 
+`Market.minutes` keeps **4:00-20:00 only** (since 2026-12-10): from 2026-12-07 the SIP also returns the overnight market's
+candles (about 260 a night), which had put 20:00 and 00:00 candles on the "Extended 4:00-20:00" chart (SPY 4h: an
+18:46 after-hours high and a 20:00 low were taken as swing points, and "Dec 7" showed twice on the time axis) and doubled
+Robinhood's own overnight candles on 24-hour charts. Overnight comes from Robinhood only.
+
 `around_the_clock(market, sym, sessions, minutes, now)` merges them: whole-market candles 4:00-20:00 (today all daytime
 candles are the whole market's/live feed's; on an earlier day Robinhood's fill in after the whole market's last candle,
 e.g. after 17:00 on a half day; a holiday keeps Robinhood's). `server.live_minutes()` is what the guard, keeper and AI
@@ -32,11 +37,13 @@ Second, tick and range charts and the footprint are built from IEX trades (live)
 
 - **Intervals**: 1s-30s, minutes, hours, D/W/M, ticks (10T/100T/1000T), ranges (R0.25...), custom (7m, 90s, 250T).
   Intraday candles line up from each session's open (4:00, 9:30 regular-only, midnight for 24h).
-- **1m ⇄ 5m arrows** (since 2026-12-10, `.ct-flip` in `ctView`): every chart has two small buttons, `‹ 1m` and `5m ›`,
-  at the right of the chart, half-way down, just left of the price scale. One click flips that chart between 1-minute and
-  5-minute candles, keeping its symbol, session and indicators. The highlighted button is the interval showing. The interval
-  dropdown still has every interval. They're hidden on 12- and 16-chart layouts. Why: the owner, 2026-12-10, wanted to
-  "quickly switch ... to a 5 minute chart or 1 minute chart back and forth" without the dropdown each time.
+- **1m · 5m · 4h arrows** (since 2026-12-10, `.ct-flip` in `ctView`, `CT_FLIP`, `ctFlipStep`): every chart has a small
+  bar at its right, half-way down, just left of the price scale: `‹  1m  5m  4h  ›`. `›` steps to the next longer of the
+  three, `‹` to the next shorter (from another interval, the nearest one that way: 15m `‹` is 5m, `›` is 4h); clicking
+  1m, 5m or 4h goes straight there. It keeps the chart's symbol, session and indicators. The interval showing is
+  highlighted, and an arrow with nowhere to go is greyed out. The interval dropdown still has every interval. Hidden on
+  12- and 16-chart layouts. Why: the owner, 2026-12-10, wanted to "quickly switch ... to a 5 minute chart or 1 minute
+  chart back and forth" without the dropdown each time (first version: `‹ 1m` / `5m ›`), then 4h as well.
 - **Sessions** (`session`): `rth` 9:30-16:00, `ext` 4:00-20:00 (default), `24h` around the clock.
 - **Types**: candles, hollow, bars, line, area, baseline, volume candles, Heikin Ashi, Renko, line break, Kagi, point &
   figure (box sizes default to ATR(14)). Renko/line break/Kagi/P&F have no time axis (`NO_TIME`).
@@ -144,7 +151,7 @@ Every minute (web service, `alert_checks`), on watchlist + held symbols (8 at mo
 low) until a candle closes through it; then kept as is (with its marks) and its first point is used up. Newest 3 per
 side, none older than 6 h, and (1m only, since 2026-11-30) none **broken more than 30 minutes ago** (`BROKEN_FOR`,
 counted from the close of the candle that went through, `_break`): long enough to see its break and retest, then off the
-chart (its first point stays used up). A broken keeper line carries its break (since 2026-12-03): `broke` (epoch of the first candle that closed through it, `_break`) and ", broke HH:MM" on its name ("Dec 2 13:55" on 5m/1h/4h), set once; the chart draws it solid to that candle and faded and dashed after it (`ctdPath(v, line, end, start)`), so a broken line isn't taken for one price is holding. Why: the owner's screenshot, a 1m up line from 08:37 through the 08:37 and 09:17 wick lows that broke at 09:23, all pre-market, ran solid through the Regular hours candles. A line you move drops `broke`; `Drawings.save` keeps it only at or after `t2`; names up to 80 characters. The chart's Break ↓/↑ marks stay on its own candles: on a Regular hours chart a line broken pre-market shows its first close through from 9:30 (09:32 there), the name the real one. Saved with the owner's lines, ids `auto1m-...`, clock `24h`; a keeper line the owner moves
+chart (its first point stays used up). So a 1m chart shows only about the last half hour of 1m lines, never the whole day's: on 12-10 the keeper drew about 60 SPY 1m lines from 9:56 on, yet at 17:08 the owner saw only after-hours ones (the keeper runs 4:00-20:00, and on a Regular hours chart lines after 16:00 bunch up past the last candle). A broken keeper line carries its break (since 2026-12-03): `broke` (epoch of the first candle that closed through it, `_break`) and ", broke HH:MM" on its name ("Dec 2 13:55" on 5m/1h/4h), set once; the chart draws it solid to that candle and faded and dashed after it (`ctdPath(v, line, end, start)`), so a broken line isn't taken for one price is holding. Why: the owner's screenshot, a 1m up line from 08:37 through the 08:37 and 09:17 wick lows that broke at 09:23, all pre-market, ran solid through the Regular hours candles. A line you move drops `broke`; `Drawings.save` keeps it only at or after `t2`; names up to 80 characters. The chart's Break ↓/↑ marks stay on its own candles: on a Regular hours chart a line broken pre-market shows its first close through from 9:30 (09:32 there), the name the real one. Saved with the owner's lines, ids `auto1m-...`, clock `24h`; a keeper line the owner moves
 or deletes is left alone forever (`logs/linekeeper.json`). The page sends the keeper lines it last saw with each save so
 a stale page can't undo new ones (`merge_page_save`).
 
@@ -221,7 +228,7 @@ retry without `strict`.
 - Shared label renderer: `ChartLabels` in app.js (`{t, price, below, name, color, room, compact}`).
 - Toolbar (left to right): symbol, interval, type, session, Indicators, drawing tools, Magnet, colour, Delete line, Line
   alert, Risk, **Candle patterns switch**, Overlays ▾, layout, Replay, ... ("Alert all lines" was removed Nov 28).
-  On each chart: the `‹ 1m` / `5m ›` arrows (`.ct-flip`) at its right edge.
+  On each chart: the `‹ 1m 5m 4h ›` arrows (`.ct-flip`) at its right edge.
 
 ## Options volume and big trades (`optionflow.py`, since 2026-12-08)
 

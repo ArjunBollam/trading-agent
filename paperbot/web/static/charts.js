@@ -354,17 +354,20 @@ function ctView(i) {
     el.innerHTML = `<div class="ct-legend"><div class="ct-title"><b class="ct-sym"></b><span class="ct-tfl"></span><span class="ct-ohlc"></span></div>
       <div class="ct-studies-legend"></div></div><div class="ct-main"></div><div class="ct-panes"></div>
       <div class="ct-note muted small"></div><div class="ct-loading" hidden>Loading…</div>
-      <div class="ct-flip" role="group" aria-label="Switch between 1-minute and 5-minute candles">
-        <button type="button" data-flip="1m" title="1-minute candles">‹ 1m</button><button type="button" data-flip="5m" title="5-minute candles">5m ›</button></div>`;
+      <div class="ct-flip" role="group" aria-label="Switch between 1-minute, 5-minute and 4-hour candles">
+        <button type="button" data-step="-1" title="Shorter interval (1m ‹ 5m ‹ 4h)">‹</button>${CT_FLIP.map((tf) =>
+          `<button type="button" data-flip="${tf}" title="${CT_FLIP_NAMES[tf]} candles">${tf}</button>`).join("")}<button
+          type="button" data-step="1" title="Longer interval (1m › 5m › 4h)">›</button></div>`;
     el.addEventListener("mousedown", () => ctSetActive(i));
-    // the arrows on the chart's right: flip this chart between 1m and 5m in one click (the interval list still has every
-    // interval). Why: the owner, 2026-12-10: "quickly switch ... to a 5 minute chart or 1 minute chart back and forth"
-    // without picking from the dropdown each time.
+    // the arrows on the chart's right: step this chart through 1m, 5m and 4h in one click each, or pick one of them
+    // (the interval list still has every interval). Why: the owner, 2026-12-10: "quickly switch ... to a 5 minute chart
+    // or 1 minute chart back and forth" without the dropdown each time, then "scroll to the 4 hour candle as well".
     $(".ct-flip", el).addEventListener("click", (e) => {
-      const tf = e.target.closest("[data-flip]")?.dataset.flip;
-      if (!tf) return;
+      const b = e.target.closest("button");
+      if (!b || b.disabled) return;
       ctSetActive(i);
-      if (ctActive().tf !== tf) ctApply({ tf, sessions: null });
+      const tf = b.dataset.flip || ctFlipStep(ctActive().tf, Number(b.dataset.step));
+      if (tf && ctActive().tf !== tf) ctApply({ tf, sessions: null });
       ctFlipMark(CT.views[i]);
     });
     CT.views[i] = { i, el, main: $(".ct-main", el), panesEl: $(".ct-panes", el), panes: new Map(), studySeries: [], seq: 0, loadedAt: 0 };
@@ -374,9 +377,25 @@ function ctView(i) {
   return v;
 }
 
-// highlight the 1m/5m arrow of the interval chart v shows (neither, on any other interval)
+const CT_FLIP = ["1m", "5m", "4h"];
+const CT_FLIP_NAMES = { "1m": "1-minute", "5m": "5-minute", "4h": "4-hour" };
+
+// the next interval of CT_FLIP after `tf` (dir 1) or before it (dir -1), null past either end; from an interval that
+// isn't one of them (15m, 1h, 1D...), the nearest one that way by length
+function ctFlipStep(tf, dir) {
+  const k = CT_FLIP.indexOf(tf);
+  if (k >= 0) return CT_FLIP[k + dir] ?? null;
+  const sec = ctdSeconds(tf);
+  if (!sec) return dir > 0 ? CT_FLIP[0] : null; // ticks, ranges: › to 1m
+  const way = CT_FLIP.filter((x) => (dir > 0 ? ctdSeconds(x) > sec : ctdSeconds(x) < sec));
+  return (dir > 0 ? way[0] : way.at(-1)) ?? null;
+}
+
+// highlight the interval chart v shows (none, on any other interval); grey out an arrow with nowhere to go
 function ctFlipMark(v) {
-  for (const b of v.el.querySelectorAll(".ct-flip [data-flip]")) b.classList.toggle("on", b.dataset.flip === v.panel?.tf);
+  const tf = v.panel?.tf;
+  for (const b of v.el.querySelectorAll(".ct-flip [data-flip]")) b.classList.toggle("on", b.dataset.flip === tf);
+  for (const b of v.el.querySelectorAll(".ct-flip [data-step]")) b.disabled = !ctFlipStep(tf, Number(b.dataset.step));
 }
 
 function ctRenderGrid() {

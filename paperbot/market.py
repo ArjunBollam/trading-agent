@@ -117,6 +117,10 @@ class Market:
             if days[-1] == now.date():
                 today, iex_from = self._today_minutes(symbol, now)
                 out += today
+        # 4:00-20:00 only: since 2026-12-07 the SIP has the overnight market's candles too (20:00-4:00, about 260 a
+        # night), which put 20:00 and 00:00 candles on the "Extended 4:00-20:00" chart and doubled Robinhood's own
+        # overnight candles on 24-hour charts (around_the_clock). Overnight comes from Robinhood only.
+        out = [b for b in out if whole_market_hours(b.t)]
         kept = sorted({b.t.date() for b in out})[-max(sessions, 1):]
         return ([b for b in out if b.t.date() >= kept[0]] if kept else []), iex_from
 
