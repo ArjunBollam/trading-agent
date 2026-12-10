@@ -90,10 +90,12 @@ def _at(t: datetime, a: Bar, pa: float, b: Bar, pb: float, clock: str = CLOCK) -
     return pa + (pb - pa) * (c - ca) / (cb - ca)
 
 
-def current_lines(bars: list[Bar], used: dict[str, set[int]] | None = None, step: int = 1, clock: str = CLOCK
-                  ) -> dict[str, Fit]:
+def current_lines(bars: list[Bar], used: dict[str, set[int]] | None = None, step: int = 1, clock: str = CLOCK,
+                  since: datetime | None = None) -> dict[str, Fit]:
     """The latest down line and up line on these 1-minute candles (settled ones only), if there's one each side, not
-    starting from a point in `used` ({"down": {epoch seconds}, "up": ...}: first points of lines already broken)."""
+    starting from a point in `used` ({"down": {epoch seconds}, "up": ...}: first points of lines already broken).
+    With `since`, a line's points are swing points from then on only; the candles before it still count as the swing
+    points' left side (so the 9:31 low can be one)."""
     used = used or {}
     bars = bars[-WINDOW:]
     if len(bars) < 2 * SWING + MIN_GAP:
@@ -101,6 +103,8 @@ def current_lines(bars: list[Bar], used: dict[str, set[int]] | None = None, step
     ranges = [b.h - b.l for b in bars]
     tol = TOUCH_ATR * sum(ranges) / len(ranges)
     highs, lows = swings(bars, SWING)
+    if since is not None:
+        highs, lows = [k for k in highs if bars[k].t >= since], [k for k in lows if bars[k].t >= since]
     out = {}
     for side, piv in (("down", highs), ("up", lows)):
         sign = 1 if side == "down" else -1  # +1: price stays under the line
@@ -250,9 +254,9 @@ class LineKeeper:
                     if did in by_id and _coords(by_id[did]) == m.get("at"):
                         by_id.pop(did)
                 state[key] = {"clock": self.clock, "day": day.isoformat()}
-            if self.tf in TODAY_ONLY:
-                opening = datetime.combine(day, OPEN, tzinfo=tz)
-                bars = [b for b in bars if b.t >= opening]
+            # 1m and 5m: lines through that day's swing points from the open only (the candles before it are the
+            # swing points' left side; before 9:30 there are none, so nothing is drawn pre-market)
+            opening = datetime.combine(day, OPEN, tzinfo=tz) if self.tf in TODAY_ONLY else None
             mine: dict = state[key].setdefault("lines", {})  # id -> {"side", "at": coords we wrote}
             gone: list = state[key].setdefault("gone", [])  # ids of lines you deleted or moved
             # what you did to them since: deleted ones stay deleted, moved ones are yours; either way their first point
@@ -282,7 +286,7 @@ class LineKeeper:
                 side, t1 = _parse_id(g)
                 if side:
                     used[side].add(t1)
-            fits = current_lines(bars, used, self.step, self.clock)
+            fits = current_lines(bars, used, self.step, self.clock, opening)
             for side in ("down", "up"):
                 fit = fits.get(side)
                 if fit is None:

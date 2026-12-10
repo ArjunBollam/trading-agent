@@ -92,12 +92,13 @@ Scanner and signals:
 - `patterns.py` indicator and level signals. `formations.py` chart, candlestick, Fibonacci and coil patterns (also
   `candles_by_bar` for the Charts tab). `context.py` the bigger picture. `orderflow.py` the trade tape.
 - `qqe.py`, `overlays.py` (S/R breaks, squeeze), `smc.py` (smart money), `drawn.py` (their JSON for the charts).
+- `optionflow.py`: options volume per candle and big option sweeps for the Charts tab (Alpaca option candles and trades).
 - `explain.py` tooltip text. `claims.py` + `signal_audit.py` the audit. `outlook.py` the morning report.
 - `overrides.py` settings changed at runtime (`logs/settings.json`).
 
 Web and charts:
 - `web/server.py` the API, the page, background threads. `web/static/` `index.html`, `app.js` (all tabs except Charts,
-  Alerts and Trend line sim), `charts.js` (Charts + Alerts), `tlsim.js` (Trend line sim), `daytrader.js` (Day trader), `daytrader-guide.js` (its guide), `psychology.js` (Market psychology), `app.css`.
+  Alerts and Trend line sim), `charts.js` (Charts + Alerts), `tlsim.js` (Trend line sim), `daytrader.js` (Day trader), `daytrader-guide.js` (its guide), `psychology.js` (Market psychology), `insiders.js` (Insider sells), `app.css`.
 - `market.py` candles from Alpaca and Robinhood, cached. `chartdata.py` one chart's JSON. `charting.py` intervals and
   chart types. `studies.py` 41 indicators. `formula.py` formula charts.
 - `trendlines.py` drawn lines, auto lines, break/retest tracking, the market clock. `linekeeper.py` auto 1-minute lines.
@@ -105,7 +106,8 @@ Web and charts:
 - `tlsim.py` the trend line strategy simulator.
 - `daytrader.py` the Day trader tab's backend: runs the day-trader-skill scripts in `.claude/skills/`. `daytrader_schema.py`
   reads a script's commands and options (run in its own process).
+- `insiders.py` the Insider sells tab: SEC Form 4 sales and purchases by filing day, prices checked against Alpaca's daily candles.
 - `psychology.py` the Market psychology tab: reads StockTwits, Cboe put/call, Yahoo and Benzinga headlines, Reddit
   (with API keys) and pasted text twice a day, counts them, and has Claude summarise the crowd.
 
-Tests: `tests/` (614 tests) use a fake broker, scripted AI replies and recorded candles; no network.
+Tests: `tests/` (637 tests) use a fake broker, scripted AI replies and recorded candles; no network.

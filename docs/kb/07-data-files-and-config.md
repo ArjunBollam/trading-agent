@@ -22,6 +22,8 @@
 | `tlsim/` | `tl-sim`, live step | web Trend line sim | `summary.json`, `days/`, `cache/`, `live-<date>.json` |
 | `rehearsal/` | `paperbot rehearse` | — | Dry-run journals |
 | `simcache/` | `simulate-exits` | it | Cached option bars |
+| `optionflow/` | web (Charts tab, Options volume switch) | Charts tab | `<SYMBOL>_<date>.json` per finished day: option volume per minute (calls, puts) and its big sweeps; never fetched again |
+| `insiders/` | web (Insider sells tab) | Insider sells tab | `<day>.json` per filing day: every Form 4 read (its sale and purchase lines, counts of other codes), daily low/high per symbol and day, `complete` once read after EDGAR closed |
 | `psychology/` | web (twice a day) | web Market psychology | `latest.json` (newest read), `history.jsonl` (one line a read), `status.json` (progress or error), `pastes.json` (pasted text, 4 MB at most) |
 
 ## `trader/` (gitignored): the day-trader-skill tools' files
@@ -68,7 +70,7 @@ Top-level blocks:
 `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` (paper), `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `GROQ_API_KEY`, `NTFY_TOPIC`,
 `NTFY_CONTROL_TOPIC`, `NTFY_TOKEN`, `HEALTHCHECK_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `ROBINHOOD_MCP_URL`,
 `ROBINHOOD_ACCOUNT_NUMBER`, and for Market psychology `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USERNAME`
-(optional; read fresh from `.env` at each read). A changed key in `.env` is picked up by the AI read within 15 s without a restart.
+(optional; read fresh from `.env` at each read), and for Insider sells `SEC_USER_AGENT` (optional; read when the web app starts). A changed key in `.env` is picked up by the AI read within 15 s without a restart.
 
 ## Services (launchd)
 

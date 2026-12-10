@@ -286,3 +286,17 @@ def test_the_5m_keeper_draws_nothing_from_before_the_open(tmp_path):
     said = LineKeeper(tmp_path / "x", "5m").run("SPY", five(datetime(2026, 11, 30, 9, 30, tzinfo=TZ)), TZ,
                                                  datetime(2026, 11, 30, 11, 40, tzinfo=TZ))
     assert said and said[0].startswith("SPY: drew 5m down line")
+
+
+def test_a_line_can_start_at_the_9_31_low():
+    """2026-12-08 09:38: no 1m line on SPY after the open. Cutting off the candles before 9:30 left the 9:31 low without
+    the 3 candles a swing point needs on its left, and too few candles for any line. The earlier candles now count as
+    its left side; only the line's points must be from 9:30 on."""
+    rising = [(0, 100.0), (5, 97.0), (10, 99.5), (17, 98.0), (24, 100.0)]  # lows at minute 5 and a higher one at 17
+    bars = shifted(path(rising), datetime(2026, 12, 8, 9, 26, tzinfo=TZ) - T0)  # minute 5 = 9:31
+    opening = datetime(2026, 12, 8, 9, 30, tzinfo=TZ)
+    assert not current_lines([b for b in bars if b.t >= opening]).get("up")  # the old cut: nothing
+    up = current_lines(bars, since=opening)["up"]
+    assert up.a.t == datetime(2026, 12, 8, 9, 31, tzinfo=TZ)
+    # swing points from before the open don't start lines
+    assert not current_lines(bars, since=datetime(2026, 12, 8, 9, 32, tzinfo=TZ)).get("up")

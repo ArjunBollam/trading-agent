@@ -18,6 +18,8 @@ from .market import around_the_clock
 from .orderflow import Tape, Trade
 from .studies import compute
 from .linekeeper import OPEN
+from .optionflow import EXPIRY_DAYS, GAP_MS, MIN_PREMIUM, STRIKES, SWEEP_EXCHANGES, TOP, for_chart
+from .optionflow import SESSIONS as OPTION_SESSIONS
 from .trendlines import HOLIDAYS, auto_lines, line_from_json, track
 
 SYNTHETIC_ORIGIN = 946_684_800  # where charts that aren't drawn against time start their x axis (one step a minute)
@@ -48,6 +50,7 @@ class ChartRequest:
     overlays: dict[str, bool] = field(default_factory=dict)  # qqe, sr, sqz, smc, candles (candlestick patterns)
     auto_lines: bool = False  # trend lines through 3+ swing points
     session: str = "ext"  # rth: 9:30-16:00 | ext: 4:00-20:00 | 24h: around the clock (Robinhood's overnight market too)
+    option_flow: bool = False  # options volume pane and big option trades (paperbot/optionflow.py)
 
     @classmethod
     def from_json(cls, d: dict) -> ChartRequest:
@@ -78,7 +81,7 @@ class ChartRequest:
                    num("lines", 1, 10, int) or 3, bool(d.get("high_low")), bool(d.get("profile")), num("profile_rows", 4, 200, int) or 24,
                    bool(d.get("tpo")), bool(d.get("footprint")),
                    {k: bool((d.get("overlays") or {}).get(k)) for k in (*SIGNALS, "candles")}, bool(d.get("auto_lines")),
-                   session(d))
+                   session(d), bool(d.get("option_flow")))
 
 
 def session(d: dict) -> str:
@@ -116,7 +119,9 @@ def _prints(market, symbol: str, days: list[date], until: datetime | None, ext: 
     return [p for day in picked for p in day]
 
 
-def build(market, sc: ScanConfig, tz: ZoneInfo, req: ChartRequest, now: datetime, drawings: list[dict] | None = None) -> dict:
+def build(market, sc: ScanConfig, tz: ZoneInfo, req: ChartRequest, now: datetime, drawings: list[dict] | None = None,
+          options=None) -> dict:
+    """The chart's data. `options`: an optionflow.Flow, for the options volume pane and big option trades."""
     iv = ch.parse_interval(req.tf)
     until = datetime.fromtimestamp(req.until, tz) if req.until else None
     sessions = req.sessions or default_sessions(iv)
@@ -274,6 +279,8 @@ def build(market, sc: ScanConfig, tz: ZoneInfo, req: ChartRequest, now: datetime
                                        "rows": [[round(lo, 6), s] for lo, s in t.rows]})
     elif req.profile or req.tpo:
         notes.append("The volume profile and TPO are drawn on minute and second charts of one symbol.")
+    if req.option_flow:
+        option_flow(out, options, req, iv, bars, kind, synthetic or formula, stamp, tz, until or now, notes)
     if not synthetic and bars and (drawings or req.auto_lines):
         lines_on(out, bars, stamp, iv, req, drawings or [], tz, until or now)
     if req.footprint:
@@ -284,6 +291,52 @@ def build(market, sc: ScanConfig, tz: ZoneInfo, req: ChartRequest, now: datetime
         else:
             notes.append(f"The footprint is drawn on {', '.join(f'{m}m' for m in FOOTPRINT_MINUTES)} candle charts of one symbol.")
     return out
+
+
+OPTION_COLORS = {"calls": "#26a69a", "puts": "#ef5350"}
+
+
+def option_flow(out: dict, flow, req: ChartRequest, iv: ch.Interval, bars: list[Bar], kind: str, synthetic: bool, stamp,
+                tz: ZoneInfo, now: datetime, notes: list[str]) -> None:
+    """The options volume pane (a built-in study: calls above zero, puts below) and the big option trades, as labels on
+    the candle each happened in (paperbot/optionflow.py)."""
+    if iv.unit != "m" or iv.size > 60 or synthetic or kind in NO_TIME or not bars:
+        notes.append("Options volume is drawn on minute charts up to 1 hour of one symbol.")
+        return
+    if flow is None:
+        notes.append("Options volume isn't available: no Alpaca keys.")
+        return
+    firsts: dict[date, float] = {}
+    for b in bars:  # each day's first regular-hours price (its first price, if it has none), for the strikes to read
+        if ch.regular(b.t) and b.t.date() not in firsts:
+            firsts[b.t.date()] = b.o
+    for b in bars:
+        firsts.setdefault(b.t.date(), b.o)
+    try:
+        got = for_chart(flow, req.symbol, [b.t for b in bars], int(iv.size) * 60, firsts, now, tz)
+    except Exception as e:  # the data source: keys, network, a symbol without options
+        notes.append(f"Options volume couldn't be loaded: {e}")
+        return
+    for e in got["errors"]:
+        notes.append(f"Options volume couldn't be loaded for {e}; trying again in a minute.")
+    if got["loading"]:
+        notes.append("Options volume: still reading " + ", ".join(got["loading"]) + "; the chart fills in as it reloads.")
+    if got["newest"] is None:
+        if not got["loading"] and not got["errors"]:
+            notes.append(f"No option trades found for {req.symbol} in the chart's last {OPTION_SESSIONS} sessions.")
+        return
+    out["studies"].append({"id": "optvol", "type": "optvol", "name": "Options volume", "pane": "optvol", "levels": [0], "inputs": {},
+                           "outputs": [{"key": k, "name": "Calls" if k == "calls" else "Puts (below 0)", "color": OPTION_COLORS[k],
+                                        "kind": "hist", "values": [None if v is None else round(v) for v in got[k]]}
+                                       for k in ("calls", "puts")]})
+    out["option_flow"] = {"labels": [{"t": stamp(x["k"]), **{k: v for k, v in x.items() if k != "k"}} for x in got["labels"]],
+                          "newest": got["newest"]}
+    newest = datetime.fromtimestamp(got["newest"], tz)
+    notes.append(f"Options volume: Alpaca's option trades (the options tape, OPRA, as Alpaca's free plan gives them), newest "
+                 f"{newest:%H:%M} ET; calls and puts expiring within {EXPIRY_DAYS} days, strikes within "
+                 f"{STRIKES:.0%} of the day's first price, the last {OPTION_SESSIONS} sessions. Big trades: sweeps (one order, "
+                 f"prints within {GAP_MS} ms, filled on {SWEEP_EXCHANGES}+ exchanges at once) of ${MIN_PREMIUM / 1000:.0f}K or "
+                 f"more, the {TOP} biggest a day; who traded and whether it was bought or sold isn't on the tape.")
 
 
 def lines_on(out: dict, bars: list[Bar], stamp, iv: ch.Interval, req: ChartRequest, drawings: list[dict], tz: ZoneInfo,
@@ -310,10 +363,10 @@ def lines_on(out: dict, bars: list[Bar], stamp, iv: ch.Interval, req: ChartReque
         if iv.unit == "m" and iv.size <= 5 and closed:
             opening = datetime.combine(closed[-1].t.date(), OPEN, tzinfo=closed[-1].t.tzinfo)
             start = next((i for i, b in enumerate(closed) if b.t >= opening), len(closed))
-        for a in auto_lines(closed[start:], clock):
-            out["auto_lines"].append({"side": a.side, "t1": int(bars[start + a.i1].t.timestamp()), "p1": round(a.p1, 4),
-                                      "t2": int(bars[start + a.i2].t.timestamp()), "p2": round(a.p2, 4), "touches": a.touches,
-                                      "end": stamp(start + a.end), "broken": a.broken, "clock": clock})
+        for a in auto_lines(closed, clock, first=start):  # the earlier candles are only the swing points' left side
+            out["auto_lines"].append({"side": a.side, "t1": int(bars[a.i1].t.timestamp()), "p1": round(a.p1, 4),
+                                      "t2": int(bars[a.i2].t.timestamp()), "p2": round(a.p2, 4), "touches": a.touches,
+                                      "end": stamp(a.end), "broken": a.broken, "clock": clock})
 
 
 def closed_count(bars: list[Bar], iv: ch.Interval, now: datetime) -> int:

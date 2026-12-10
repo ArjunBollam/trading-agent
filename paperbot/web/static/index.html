@@ -12,6 +12,7 @@
   <script src="/static/daytrader.js?v={{V}}" defer></script>
   <script src="/static/daytrader-guide.js?v={{V}}" defer></script>
   <script src="/static/psychology.js?v={{V}}" defer></script>
+  <script src="/static/insiders.js?v={{V}}" defer></script>
 </head>
 <body>
   <header class="top">
@@ -26,6 +27,7 @@
       <button data-tab="tlsim">Trend line sim</button>
       <button data-tab="daytrader">Day trader</button>
       <button data-tab="psychology">Market psychology</button>
+      <button data-tab="insiders">Insider sells</button>
       <button data-tab="patterns">Patterns</button>
       <button data-tab="settings">Settings</button>
       <button data-tab="bot">Paper bot</button>
@@ -103,6 +105,7 @@
             <label title="Market profile: a letter for each half hour at every price it traded (regular hours)"><input type="checkbox" data-ov="tpo"> TPO</label>
             <label title="Volume sold at the bid and bought at the offer at each price, from IEX trades (zoom in to read it)"><input type="checkbox" data-ov="footprint"> Volume footprint</label>
             <hr>
+            <label title="A pane under the chart with how many call and put contracts traded in each candle (calls above zero, puts below), and a label on the candle of each big option sweep (one order filled on 3+ exchanges at once, $250K or more; the 30 biggest a day). Alpaca's option trades, the last 3 sessions, minute charts up to 1 hour. Hover a label for the contract, size and price"><input type="checkbox" data-ov="optflow"> Options volume and big trades</label>
             <label title="Lines through 3 or more swing highs or lows that no candle's wick goes through"><input type="checkbox" data-ov="auto"> Auto trend lines</label>
             <label title="Each drawn line's break, retest and outcome, on closed candles"><input type="checkbox" data-ov="stages"> Break and retest marks</label>
             <label title="Your Robinhood positions in this symbol (from the scanner): average cost, or the option's strike"><input type="checkbox" data-ov="positions"> Positions</label>
@@ -491,6 +494,23 @@
           <div id="psy-side"></div>
         </div>
       </div>
+    </section>
+
+    <!-- Insider sells: company insiders' sales and purchases from SEC Form 4 filings (insiders.js, paperbot/insiders.py) -->
+    <section id="tab-insiders" class="tab">
+      <div class="panel psy-top">
+        <div>
+          <h2>Insider sells</h2>
+          <p class="muted small">What company insiders (officers, directors and owners of 10% or more) sold and bought, from the Form 4s they
+            filed with the SEC that day. Only sales and purchases count (code S and P); awards, option exercises, shares withheld for tax and gifts
+            are counted apart. Each price is checked against that day's candle; the totals are of checked lines.
+            Information only: an insider's sale is often planned months ahead (10b5-1) or pays taxes, and says little about the stock.</p>
+          <div class="small muted" id="ins-meta"></div>
+        </div>
+        <div class="psy-actions"><select id="ins-day" title="The day the filings reached the SEC"></select>
+          <button class="primary" id="ins-refresh">Read now</button><div class="small" id="ins-status"></div></div>
+      </div>
+      <div id="ins-main"><div class="panel muted">Loading…</div></div>
     </section>
 
     <!-- Settings -->

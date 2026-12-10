@@ -38,7 +38,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .. import alerts as alerting
-from .. import chartdata, explain, formations, outlook
+from .. import chartdata, explain, formations, optionflow, outlook
 from ..config import Config, ScanConfig
 from ..features import Bar
 from ..journal import Journal
@@ -54,7 +54,7 @@ from ..charting import resample_minutes
 from ..market import around_the_clock
 from .. import linekeeper
 from ..coach import Coach
-from .. import psychology
+from .. import insiders, psychology
 from ..daytrader import DayTrader, Refused
 from ..trendlines import Drawings
 from ..watchlists import Watchlists
@@ -495,7 +495,14 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
         try:
             req = chartdata.ChartRequest.from_json(await body(request))
             lines = drawings(c).get(req.symbol) if LINE_TICKER.match(req.symbol) else []
-            result = await run_in_threadpool(chartdata.build, data(c), c.scan, c.schedule.tz, req, datetime.now(c.schedule.tz), lines)
+            flow = None
+            if req.option_flow:
+                try:
+                    flow = optionflow.flow_for(c.schedule.tz, c.log_dir / "optionflow")
+                except ValueError:  # no Alpaca keys: the chart says so
+                    pass
+            result = await run_in_threadpool(chartdata.build, data(c), c.scan, c.schedule.tz, req, datetime.now(c.schedule.tz), lines,
+                                             flow)
         except ValueError as e:
             return error(str(e))
         except Exception as e:  # the data source: keys, network, a ticker it doesn't have
@@ -785,8 +792,47 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
             return error("not found", 404)
         return JSONResponse({"deleted": True})
 
+    # --- the Insider sells tab: SEC Form 4 sales and purchases by filing day (paperbot/insiders.py) ---
+
+    def ins_reader() -> insiders.Insiders:
+        return insiders.insiders_for(cfg().log_dir / "insiders")
+
+    def ins_day(raw) -> date | None:
+        try:
+            d = date.fromisoformat(str(raw))
+        except ValueError:
+            return None
+        return d if d.isoformat() in insiders.days(datetime.now(insiders.EASTERN), 30) else None
+
+    async def ins_view(request: Request) -> Response:
+        now = datetime.now(insiders.EASTERN)
+        offered = insiders.days(now)
+        day = ins_day(request.query_params.get("day") or offered[0])
+        if day is None:
+            return error("pick one of the last 30 weekdays")
+        it = ins_reader()
+        out = await run_in_threadpool(it.view, day)
+        out["days"] = [{"day": d, **insiders.brief(it.stored(date.fromisoformat(d)))} for d in offered]
+        out["agent_set"] = bool(os.environ.get("SEC_USER_AGENT"))
+        return JSONResponse(out)
+
+    async def ins_refresh(request: Request) -> Response:
+        b = await dt_body(request)
+        day = ins_day(b.get("day"))
+        if day is None:
+            return error("pick one of the last 30 weekdays")
+        it = ins_reader()
+        if it.busy(day):
+            return error("that day is being read")
+        if it.stored(day).get("complete"):
+            return error("that day is read in full (EDGAR has closed for it)")
+        it.read(day, force=True)
+        return JSONResponse({"started": True})
+
     routes = [
         Route("/", index),
+        Route("/api/insiders", ins_view),
+        Route("/api/insiders/refresh", ins_refresh, methods=["POST"]),
         Route("/api/psychology", psy_view),
         Route("/api/psychology/refresh", psy_refresh, methods=["POST"]),
         Route("/api/psychology/paste", psy_paste, methods=["POST"]),
