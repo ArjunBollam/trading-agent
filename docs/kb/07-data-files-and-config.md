@@ -69,8 +69,9 @@ Top-level blocks:
 
 `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` (paper), `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `GROQ_API_KEY`, `NTFY_TOPIC`,
 `NTFY_CONTROL_TOPIC`, `NTFY_TOKEN`, `HEALTHCHECK_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `ROBINHOOD_MCP_URL`,
-`ROBINHOOD_ACCOUNT_NUMBER`, and for Market psychology `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USERNAME`
-(optional; read fresh from `.env` at each read), and for Insider sells `SEC_USER_AGENT` (optional; read when the web app starts). A changed key in `.env` is picked up by the AI read within 15 s without a restart.
+`ROBINHOOD_ACCOUNT_NUMBER`, and for Market psychology `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USERNAME`,
+`MUSE_EMAIL`, `MUSE_EMAIL_APP_PASSWORD`, `MUSE_IMAP_HOST` (default imap.gmail.com), `MUSE_FROM` (all optional; read
+fresh from `.env` at each read), and for Insider sells `SEC_USER_AGENT` (optional; read when the web app starts). A changed key in `.env` is picked up by the AI read within 15 s without a restart.
 
 ## Services (launchd)
 

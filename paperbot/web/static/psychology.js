@@ -6,7 +6,7 @@
 const PSY = { data: null, timer: null, wired: false };
 const PSY_STATE = {
   ok: ["ok", "read"], pasted: ["ok", "pasted"], paste: ["", "paste only"], needs_keys: ["warn", "needs API keys"],
-  error: ["bad", "error"],
+  error: ["bad", "error"], muse: ["ok", "via Muse"], setup: ["warn", "needs setup"], none: ["warn", "no email yet"],
 };
 const PSY_MOOD = { "very bearish": "down", bearish: "down", mixed: "", bullish: "up", "very bullish": "up" };
 
@@ -70,6 +70,13 @@ function psyRender() {
     ${psyGauge(ov.lean, used ? `From ${used}. News headlines don't count; WSB and the Facebook group count double. A line leans bullish when it has more bullish words than bearish ones (calls, moon, 600c… against puts, crash, 590p…).` : "")}
     ${S && L.dropped ? `<div class="muted psy-cap">${L.dropped} thing${L.dropped > 1 ? "s" : ""} Claude wrote ${L.dropped > 1 ? "were" : "was"} left out: a quote not word for word in what it read, a source it wasn't given, or a percentage not in its data.</div>` : ""}
   </div>`;
+
+  // Muse's own summary from its emailed digest (paperbot/musemail.py): an AI's view, shown apart and never counted
+  const M = L.muse;
+  if (M && M.summary) {
+    h += `<div class="panel"><h3>Muse's own summary</h3><p class="psy-muse">${esc(M.summary)}</p>
+      <div class="muted psy-cap">From Muse's email of ${esc(M.at_et)} ET (${M.posts.toLocaleString()} posts). An AI's summary of what it read, second-hand: it doesn't count in the crowd lean; the posts themselves do.</div></div>`;
+  }
 
   // calls against puts: the crowd's words, and the money (Cboe)
   const cs = ov.calls_share;

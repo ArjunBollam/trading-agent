@@ -108,6 +108,7 @@ Web and charts:
   reads a script's commands and options (run in its own process).
 - `insiders.py` the Insider sells tab: SEC Form 4 sales and purchases by filing day, prices checked against Alpaca's daily candles.
 - `psychology.py` the Market psychology tab: reads StockTwits, Cboe put/call, Yahoo and Benzinga headlines, Reddit
-  (with API keys) and pasted text twice a day, counts them, and has Claude summarise the crowd.
+  (with API keys), Muse's emailed digest (`musemail.py`) and pasted text twice a day, counts them, and has Claude
+  summarise the crowd.
 
 Tests: `tests/` (637 tests) use a fake broker, scripted AI replies and recorded candles; no network.

@@ -99,6 +99,18 @@ Tab switching: `showTab(name)` in `app.js` toggles `.tab.active` and calls `load
   reading through a logged-in browser breaks Facebook's terms (accounts get banned). The **paste box** takes what the
   owner copies (⌘A ⌘C on a thread or group): lines of 4+ words count, buttons/counters/repeats dropped; a paste
   counts for 36 h. Reddit threads can be pasted too. No connector in the registry reads Reddit or Facebook posts.
+- **Muse's emailed digest** (since 2026-12-10, `musemail.py`, `psychology.muse_read`): Muse (Meta's personal AI agent,
+  no API) reads Reddit and X for the owner and emails a digest every weekday at 7:45 AM and 7:45 PM Central, subject
+  "paperbot crowd read", just before the 8:00/20:00 reads: one post a line, `source | time | text word for word | link`,
+  then Muse's own summary under a "Muse summary" heading. Each read opens the mailbox in `MUSE_EMAIL` **read-only**
+  (IMAP `select(readonly=True)`, `BODY.PEEK`: nothing marked read, moved or deleted) and takes the newest such email of
+  the last 13 h. Lines wrapped by the mail are joined; other lines are left out and counted. Posts from a listed
+  subreddit (r/wallstreetbets, "WSB", r/stocks...) count under it (state **via Muse**, so WSB still counts double);
+  the rest (r/options, r/thetagang, X replies...) under **More Reddit and X (via Muse)**. Muse's summary is shown as
+  its own panel and given to Claude marked second-hand; it never counts in the crowd lean. paperbot can't check the
+  posts against Reddit or X, and the source notes say so. States: needs setup (no `.env` keys), no email yet, error
+  (e.g. a refused sign-in: needs an app password). The owner set Muse up on 2026-12-10 (Facebook left out for now:
+  Muse couldn't connect the account); addresses and the app password live only in `.env`, never in logs or the page.
 - **Counting (code):** a line leans bullish if it has more bullish words than bearish ones (calls, moon, 600c, 🚀...
   against puts, crash, 590p, 🐻...); lean = (bullish − bearish) ÷ (lines that lean) × 100. StockTwits uses its authors'
   tags when 20+ are tagged. Overall crowd lean: each source with 20+ leaning lines, WSB and the FB group ×2, news left

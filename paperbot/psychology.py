@@ -59,6 +59,8 @@ SOURCES: list[dict] = [
      "url": "https://www.reddit.com/r/WallstreetWhales/"},
     {"id": "investing", "name": "r/investing", "kind": "reddit", "sub": "investing", "weight": 1,
      "url": "https://www.reddit.com/r/investing/"},
+    {"id": "muse", "name": "More Reddit and X (via Muse)", "kind": "muse", "weight": 1, "url": "",
+     "note": "Posts from Muse's emailed digest whose source isn't listed above (r/options, r/thetagang, X replies...)."},
     {"id": "stocktwits", "name": "StockTwits", "kind": "stocktwits", "weight": 1, "url": "https://stocktwits.com/"},
     {"id": "cboe", "name": "Cboe put/call ratios", "kind": "cboe", "weight": 0,
      "url": "https://www.cboe.com/us/options/market_statistics/daily/"},
@@ -820,7 +822,7 @@ def _env(root: Path, name: str) -> str:
 
 
 def read_all(cfg: Any, root: Path, store: Store, now: datetime | None = None, http: Any = None,
-             claude: Any = None, sleep: Callable[[float], None] = _time.sleep) -> dict:
+             claude: Any = None, sleep: Callable[[float], None] = _time.sleep, muse_imap: Any = None) -> dict:
     """One read of every source, the counts, Claude's summary; saved to logs/psychology/ and returned."""
     import httpx
 
@@ -882,6 +884,20 @@ def read_all(cfg: Any, root: Path, store: Store, now: datetime | None = None, ht
             except Exception as e:
                 status[s["id"]] = {"state": "error", "note": f"couldn't read: {e}"}
 
+        step("Reading Muse's emailed digest")
+        muse_info, muse_posts = muse_read(root, now, muse_imap)
+        for sid, n in Counter(it.source for it in muse_posts).items():
+            when = muse_info["at_et"]
+            if sid == "muse":
+                continue
+            if status.get(sid, {}).get("state") in ("needs_keys", "error"):
+                status[sid] = {"state": "muse", "note": f"{n:,} posts from Muse's email of {when} ET (Muse read them; "
+                               "paperbot can't check them against Reddit). " + status[sid]["note"]}
+            else:
+                status.setdefault(sid, {"state": "ok", "note": ""})["note"] += f" Plus {n:,} posts via Muse ({when} ET)."
+        items += muse_posts
+        status["muse"] = muse_info["status"]
+
         pastes = fresh_pastes(store.pastes(), now, pc.paste_hours)
         pasted: Counter = Counter()
         for p in pastes:
@@ -915,7 +931,8 @@ def read_all(cfg: Any, root: Path, store: Store, now: datetime | None = None, ht
         ov = overall(tallies)
         ov["tickers"] = every.tickers.most_common(15)
 
-        result: dict = {"at": now.isoformat(), "items": len(items), "status": status, "tallies": tallies,
+        result: dict = {"at": now.isoformat(), "items": len(items), "status": status, "tallies": tallies, "muse": {
+                            k: muse_info[k] for k in ("at", "at_et", "posts", "summary", "skipped")},
                         "overall": ov, "cboe": cboe_rows, "summary": None, "summary_error": None, "dropped": 0,
                         "model": None, "usd": 0.0, "tokens": None}
         crowd = [i for i in items if i.source not in NEWS]
@@ -928,6 +945,9 @@ def read_all(cfg: Any, root: Path, store: Store, now: datetime | None = None, ht
             texts = sample(items)
             notes = {sid: v["note"] for sid, v in status.items()}
             text = prompt(now, tallies, ov, cboe_rows, texts, notes)
+            if muse_info["summary"]:  # second-hand: shown to Claude as Muse's view, never as the crowd's own words
+                text += ("\n=== Muse's own summary of what it read (an AI's summary, second-hand; not the crowd's words, "
+                         "never quote it as theirs) ===\n" + muse_info["summary"] + "\n")
             try:
                 if claude is None:
                     import anthropic
@@ -951,6 +971,52 @@ def read_all(cfg: Any, root: Path, store: Store, now: datetime | None = None, ht
     finally:
         if own_http:
             http.close()
+
+
+def muse_source(name: str) -> str:
+    """Which source a line of Muse's digest belongs to: a listed subreddit (r/wallstreetbets, wallstreetbets, WSB) or
+    "muse" for the rest."""
+    k = re.sub(r"^/?r/", "", name.strip().lower()).strip(" *_:")
+    if k == "wsb":
+        return "wsb"
+    for s in SOURCES:
+        if s["kind"] == "reddit" and k in (s["sub"].lower(), s["name"].lower()):
+            return s["id"]
+    return "muse"
+
+
+def muse_read(root: Path, now: datetime, imap: Any = None) -> tuple[dict, list[Item]]:
+    """The newest Muse digest (paperbot/musemail.py) as items, and what the page says about it."""
+    from . import musemail
+
+    info: dict = {"at": None, "at_et": None, "posts": 0, "summary": "", "skipped": 0}
+    user, password = _env(root, "MUSE_EMAIL"), _env(root, "MUSE_EMAIL_APP_PASSWORD")
+    if not (user and password):
+        info["status"] = {"state": "setup", "note": "Not set up: add MUSE_EMAIL and MUSE_EMAIL_APP_PASSWORD (an app "
+                          "password for that mailbox) to .env, and Muse's digest emails get read here."}
+        return info, []
+    try:
+        kw = {"imap": imap} if imap else {}
+        got = musemail.latest(_env(root, "MUSE_IMAP_HOST") or "imap.gmail.com", user, password, now,
+                              _env(root, "MUSE_FROM"), **kw)
+    except Exception as e:  # never stops the rest of the read
+        info["status"] = {"state": "error", "note": f"Couldn't read the mailbox: {e}"}
+        return info, []
+    if not got:
+        info["status"] = {"state": "none", "note": f"No \"{musemail.SUBJECT}\" email from Muse in the last "
+                          f"{musemail.HOURS} h (it sends at 7:45 AM and 7:45 PM Central on weekdays)."}
+        return info, []
+    posts, summary, skipped = musemail.parse(got["body"])
+    at = got["at"].astimezone(ZoneInfo("America/New_York"))
+    info.update(at=at.isoformat(), at_et=f"{at:%a %H:%M}", posts=len(posts), summary=summary, skipped=skipped)
+    items = [Item(muse_source(p.source), "post via Muse", p.text) for p in posts]
+    other = sum(1 for i in items if i.source == "muse")
+    info["status"] = {"state": "ok" if posts else "none", "note": (
+        f"{len(posts):,} posts in Muse's email of {info['at_et']} ET, {other:,} of them from sources not listed above"
+        + (f"; {skipped} other lines left out" if skipped else "") + ". Muse read them; paperbot can't check them "
+        "against Reddit or X." if posts else f"Muse's email of {info['at_et']} ET had no lines in the "
+        "\"source | time | text | link\" form.")}
+    return info, items
 
 
 _RUNNING = threading.Lock()
