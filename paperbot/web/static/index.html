@@ -13,6 +13,7 @@
   <script src="/static/daytrader-guide.js?v={{V}}" defer></script>
   <script src="/static/psychology.js?v={{V}}" defer></script>
   <script src="/static/insiders.js?v={{V}}" defer></script>
+  <script src="/static/desk.js?v={{V}}" defer></script>
 </head>
 <body>
   <header class="top">
@@ -28,6 +29,7 @@
       <button data-tab="daytrader">Day trader</button>
       <button data-tab="psychology">Market psychology</button>
       <button data-tab="insiders">Insider sells</button>
+      <button data-tab="desk">AI desk</button>
       <button data-tab="patterns">Patterns</button>
       <button data-tab="settings">Settings</button>
       <button data-tab="bot">Paper bot</button>
@@ -492,6 +494,39 @@
             <div id="psy-pastes" class="psy-pastes"></div>
           </div>
           <div id="psy-side"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- AI desk: timeframe alignment and the LangGraph trade plan (desk.js, paperbot/desk.py, paperbot/agents/).
+         A separate tab: it reads the same candles, lines and positions as the others and changes none of them. -->
+    <section id="tab-desk" class="tab">
+      <div class="panel desk-top">
+        <div>
+          <h2>AI desk</h2>
+          <p class="muted small">Whether the bigger charts (1 week, 1 day, 4 hours, 1 hour) are with or against a trade, worked out by code from
+            closed candles, and an AI trade plan built only from those levels and facts and checked by code. Information only: nothing here places an order.</p>
+          <div class="small muted" id="desk-meta"></div>
+        </div>
+        <div class="desk-controls">
+          <div class="desk-row">
+            <select id="desk-symbol" aria-label="Symbol"></select>
+            <span class="seg" id="desk-mode" role="group" aria-label="Mode"><button type="button" data-v="day">0DTE day trade</button><button type="button" data-v="swing">Swing (up to 1 week)</button></span>
+          </div>
+          <div class="desk-row">
+            <span class="seg" id="desk-dir" role="group" aria-label="Direction"><button type="button" data-v="either">Either way</button><button type="button" data-v="up">Up (call)</button><button type="button" data-v="down">Down (put)</button></span>
+            <button class="primary" id="desk-plan">Ask AI for a plan</button>
+          </div>
+          <div class="small" id="desk-status"></div>
+        </div>
+      </div>
+      <div class="desk-grid">
+        <div id="desk-main"><div class="panel muted">Loading…</div></div>
+        <div class="desk-side-col">
+          <div id="desk-card"></div>
+          <div id="desk-watch"></div>
+          <div id="desk-positions"></div>
+          <div id="desk-runs"></div>
         </div>
       </div>
     </section>

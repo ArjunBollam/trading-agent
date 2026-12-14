@@ -258,10 +258,15 @@ def validate(answer: dict, labels: list[str], allowed: dict[str, set[float]] | s
     dropped = 0
     lo, hi = span[0] * 0.98, span[1] * 1.02
     positions = []
+    named: set[str] = set()
     for p in answer.get("positions") or []:
         if not isinstance(p, dict) or p.get("position") not in labels or p.get("lean") not in LEANS:
             dropped += 1
             continue
+        if p["position"] in named:  # the same position twice (on 11-30 AVGO came back "against" and "mixed"): the first
+            dropped += 1           # stands; two leans for one position made the page announce a change on every poll
+            continue
+        named.add(p["position"])
         points = []
         for x in p.get("points") or []:
             c = str(x.get("candle") or "") if isinstance(x, dict) else ""

@@ -1,0 +1,471 @@
+"use strict";
+
+// The AI desk tab: whether the bigger charts are with or against a trade (paperbot/htf.py, paperbot/desk.py), and an AI
+// trade plan built from those levels and facts and checked by code (paperbot/agents/plan_graph.py, a LangGraph graph).
+// A separate tab: it reads the same candles, lines and positions as the others and changes none of them. Every price and
+// sentence shown here is the code's; the AI only chooses among the IDs it was given. Information only.
+
+const DESK = {
+  wired: false, data: null, timer: null, runTimer: null, posTimer: null, tick: null,
+  symbol: localStorage.getItem("desk-symbol") || "SPY",
+  mode: localStorage.getItem("desk-mode") || "day",
+  dir: localStorage.getItem("desk-dir") || "either",
+  running: null, // the id of a plan run still going
+  charts: {}, chartKey: "", ranges: {}, watchData: null, // the timeframe charts (deskCharts) and the zoom you left each at
+};
+const DESK_VERDICT = { bullish: "bull", bearish: "bear", mixed: "", "no data": "" };
+const DESK_BADGE = { bull: "up", bear: "down" };
+const DESK_STATUS = { clear: ["Clear", "bull"], caution: ["Caution", "warn"], against: ["Against", "bear"] };
+const deskBadge = (cls) => DESK_BADGE[cls] || cls;
+
+function deskStart() {
+  deskWire();
+  deskLoad();
+  deskPositions();
+  deskRuns();
+  deskWatch();
+}
+
+function deskSeg(id, value) {
+  $$(`#${id} button`).forEach((b) => b.classList.toggle("on", b.dataset.v === value));
+}
+
+function deskWire() {
+  if (DESK.wired) return;
+  DESK.wired = true;
+  deskSeg("desk-mode", DESK.mode);
+  deskSeg("desk-dir", DESK.dir);
+  $("#desk-mode").addEventListener("click", (e) => {
+    const v = e.target.closest("button")?.dataset.v;
+    if (!v || v === DESK.mode) return;
+    DESK.mode = v;
+    localStorage.setItem("desk-mode", v);
+    deskSeg("desk-mode", v);
+    deskLoad();
+    deskPositions();
+    deskRuns();
+  });
+  $("#desk-dir").addEventListener("click", (e) => {
+    const v = e.target.closest("button")?.dataset.v;
+    if (!v) return;
+    DESK.dir = v;
+    localStorage.setItem("desk-dir", v);
+    deskSeg("desk-dir", v);
+    if (DESK.data) deskRender();
+  });
+  $("#desk-symbol").addEventListener("change", (e) => {
+    DESK.symbol = e.target.value;
+    localStorage.setItem("desk-symbol", DESK.symbol);
+    deskLoad();
+    deskRuns();
+  });
+  $("#desk-plan").addEventListener("click", deskAskPlan);
+  $("#desk-watch").addEventListener("change", async (e) => {
+    const k = e.target.dataset.watch;
+    if (!k) return;
+    try {
+      await api("/api/desk/watch", { body: { [k]: e.target.checked } });
+      toast(`Background ${k === "ai" ? "AI checks" : "watch"} ${e.target.checked ? "on" : "off"}`);
+    } catch (err) {
+      toast(err.message, true);
+    }
+    deskWatch();
+  });
+  $("#desk-card").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-choice]");
+    if (!b) return;
+    try {
+      await api("/api/desk/decide", { body: { id: b.dataset.id, choice: b.dataset.choice } });
+      toast(b.dataset.choice === "took" ? "Recorded: you took it" : "Recorded: you passed");
+    } catch (err) {
+      toast(err.message, true);
+    }
+    deskRuns();
+  });
+}
+
+async function deskLoad() {
+  clearTimeout(DESK.timer);
+  $("#desk-status").textContent = "Reading the charts…";
+  try {
+    const q = `symbol=${encodeURIComponent(DESK.symbol)}&mode=${DESK.mode}&charts=1`;
+    DESK.data = await api(`/api/desk?${q}`);
+    $("#desk-status").textContent = "";
+    deskSymbols();
+    deskRender();
+  } catch (e) {
+    $("#desk-status").textContent = "Couldn't load: " + e.message;
+  }
+  if (activeTab() === "desk") DESK.timer = setTimeout(deskLoad, 60000);
+}
+
+function deskSymbols() {
+  const sel = $("#desk-symbol");
+  const syms = [...new Set([DESK.symbol, ...(DESK.data?.symbols || [])])];
+  if (sel.dataset.list === syms.join(",")) return;
+  sel.dataset.list = syms.join(",");
+  sel.innerHTML = syms.map((s) => `<option${s === DESK.symbol ? " selected" : ""}>${esc(s)}</option>`).join("");
+}
+
+const deskLean = (x) => (x > 0 ? '<span class="up">▲</span>' : x < 0 ? '<span class="down">▼</span>' : '<span class="faint">•</span>');
+const deskDirName = (d) => (d === "up" ? "up (call)" : "down (put)");
+
+function deskAlign(a) {
+  const [word, cls] = DESK_STATUS[a.status] || [a.status, ""];
+  const rows = a.conflicts.map((c) =>
+    `<li><b class="${c.major ? "down" : "warn-text"}">${c.major ? "Major" : "Minor"}</b> ${esc(c.text)} <span class="faint">${esc(c.id)}</span></li>`).join("");
+  const room = a.room ? `<div class="small muted">Nearest level ahead: <b>${num(a.room.price)}</b> ${esc(a.room.text)}, ${num(a.room.points)} away${a.room.atr != null ? ` (${num(a.room.atr)} of a ${esc(a.room.tf)} ATR)` : ""}</div>` : "";
+  return `<div class="desk-align ${cls}"><div class="desk-align-head">If you go <b>${deskDirName(a.direction)}</b>: <span class="psy-badge ${deskBadge(cls)}">${word}</span></div>
+    ${rows ? `<ul class="desk-list">${rows}</ul>` : '<div class="small muted">No bigger timeframe is against it.</div>'}${room}</div>`;
+}
+
+function deskRender() {
+  const s = DESK.data.snapshot;
+  deskChartsDrop(`${s.symbol}|${s.mode}`);
+  const open = s.open ? "market open" : "market closed: the last closed candles";
+  $("#desk-meta").innerHTML = `<b>${esc(s.symbol)}</b> ${num(s.price)} as of ${when(s.price_t)} ET · ${esc(s.mode_label)} · ${open} · read ${when(s.at)} ET`;
+  const dirs = DESK.dir === "either" ? ["up", "down"] : [DESK.dir];
+  const align = dirs.map((d) => deskAlign(s.alignment[d])).join("");
+  const frames = s.frames.map((f) => {
+    const trade = s.trade_frames.includes(f.tf);
+    const facts = f.facts.map((x) => `<li>${deskLean(x.lean)} ${esc(x.text)} <span class="faint">${esc(x.id)}</span></li>`).join("");
+    return `<div class="desk-frame ${DESK_VERDICT[f.verdict] || ""}">
+      <div class="desk-frame-head"><b>${esc(f.tf)}</b> <span class="psy-badge ${deskBadge(DESK_VERDICT[f.verdict] || "")}">${esc(f.verdict)}</span>
+        <span class="small muted">score ${f.score > 0 ? "+" : ""}${f.score} · ${f.candles} closed candles${f.last ? ` · last ${["1D", "1W"].includes(f.tf) ? etDate(f.last) : when(f.last)}` : ""}${trade ? " · trade chart" : ""}</span></div>
+      ${s.charts ? `<div class="desk-chart" id="desk-chart-${esc(f.tf)}"></div><div class="desk-chart-info small muted" id="desk-chart-info-${esc(f.tf)}">${deskLegend(trade)}</div>` : ""}
+      <ul class="desk-list">${facts}</ul></div>`;
+  }).join("");
+  const lv = s.levels.map((l) => {
+    const gap = l.price - s.price;
+    return `<tr><td class="num">${num(l.price)}</td><td class="num ${gap >= 0 ? "up" : "down"}">${gap >= 0 ? "+" : ""}${num(gap)}</td>
+      <td>${esc(l.tf)}</td><td>${esc(l.text)}</td><td class="faint">${esc(l.id)}</td></tr>`;
+  });
+  const at = s.levels.findIndex((l) => l.price < s.price);
+  if (at >= 0) lv.splice(at, 0, `<tr class="desk-now"><td class="num"><b>${num(s.price)}</b></td><td></td><td></td><td><b>price now</b></td><td></td></tr>`);
+  $("#desk-main").innerHTML = `
+    <div class="panel"><div class="panel-head"><h3>Bigger timeframes vs your trade</h3>
+      <span class="small muted">A conflict is major when a bigger timeframe's structure points the other way, or its swing point, prior high/low or line is in the way within one 1-hour ATR (day trade) or half a daily ATR (swing). Backtest, 60 SPY sessions (Sep 18-Dec 11): plans marked Against did no worse than Clear ones, so treat this as context, not an exit signal.</span></div>
+      <div class="desk-aligns">${align}</div></div>
+    <div class="panel"><div class="panel-head"><h3>Timeframes</h3>
+      <span class="small muted">Verdict: structure counts 2; price vs 50 EMA, 20 EMA slope, smart-money swing bias and a QQE signal in the last 20 candles count 1 each. +3 or more bullish, −3 or less bearish.</span></div>
+      ${deskScores(s)}
+      <div class="desk-frames">${frames}</div></div>
+    <div class="panel"><div class="panel-head"><h3>Levels</h3><span class="small muted">From closed candles; distance from price now</span></div>
+      <div class="table-wrap"><table class="desk-levels"><thead><tr><th>Price</th><th>Away</th><th>Chart</th><th>What</th><th>ID</th></tr></thead>
+      <tbody>${lv.join("")}</tbody></table></div></div>`;
+  deskCard();
+  deskCharts();
+}
+
+// ---- pictures: the score strip and one chart a timeframe, drawn only from what the code worked out ----
+
+const DESK_MAX_SCORE = 6; // structure 2 + 50 EMA, 20 EMA slope, smart money, QQE 1 each
+const DESK_SHOW = { "1W": 104, "1D": 120, "4h": 80, "1h": 90, "15m": 70, "5m": 80 }; // candles in view at first
+const DESK_C = { up: "#22c55e", down: "#ef4444", ema20: "#f59e0b", ema50: "#60a5fa", now: "#e5e7eb", line: "#a78bfa",
+  high: "rgba(239,68,68,.75)", low: "rgba(34,197,94,.75)", close: "rgba(138,147,163,.8)",
+  entry: "#38bdf8", stop: "#f87171", target: "#4ade80" };
+
+function deskScores(s) {
+  // each timeframe's score on one scale, -6 to +6, with the ±3 lines where the verdict turns bullish or bearish
+  const W = 640, rowH = 22, left = 44, right = 120, mid = left + (W - left - right) / 2, half = (W - left - right) / 2;
+  const x = (v) => mid + (Math.max(-DESK_MAX_SCORE, Math.min(DESK_MAX_SCORE, v)) / DESK_MAX_SCORE) * half;
+  const H = s.frames.length * rowH + 22;
+  const rows = s.frames.map((f, i) => {
+    const y = 4 + i * rowH, v = f.score || 0, cls = DESK_VERDICT[f.verdict];
+    const color = cls === "bull" ? DESK_C.up : cls === "bear" ? DESK_C.down : "#8a93a3";
+    const x0 = Math.min(mid, x(v)), w = Math.max(2, Math.abs(x(v) - mid));
+    const trade = s.trade_frames.includes(f.tf);
+    return `<text x="${left - 8}" y="${y + 14}" text-anchor="end" class="desk-svg-tf">${esc(f.tf)}${trade ? "*" : ""}</text>
+      <rect x="${x0}" y="${y + 4}" width="${w}" height="${rowH - 8}" rx="2" fill="${color}" opacity="${f.verdict === "no data" ? 0.25 : 0.85}"><title>${esc(f.tf)} score ${v > 0 ? "+" : ""}${v}: ${esc(f.verdict)}</title></rect>
+      <text x="${W - right + 10}" y="${y + 14}" class="desk-svg-v" style="fill:${color}">${v > 0 ? "+" : ""}${v} ${esc(f.verdict)}</text>`;
+  }).join("");
+  const tick = (v, label) => `<line x1="${x(v)}" x2="${x(v)}" y1="2" y2="${H - 16}" class="${v === 0 ? "desk-svg-zero" : "desk-svg-gate"}"/>
+    <text x="${x(v)}" y="${H - 3}" text-anchor="middle" class="desk-svg-ax">${label}</text>`;
+  return `<div class="desk-scores"><svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px" role="img" aria-label="Score of each timeframe">
+    ${tick(-6, "−6")}${tick(-3, "−3 bearish")}${tick(0, "0")}${tick(3, "+3 bullish")}${tick(6, "+6")}${rows}</svg>
+    <div class="small faint">Each timeframe's score from its closed candles (* = the trade charts). Past a dashed line the verdict is bullish or bearish.</div></div>`;
+}
+
+function deskLegend(trade) {
+  return `<span style="color:${DESK_C.ema20}">━ 20 EMA</span> · <span style="color:${DESK_C.ema50}">━ 50 EMA</span> ·
+    <span style="color:${DESK_C.now}">━ now</span> · dashed: levels by ID · H/L: the swing points the structure fact compares${trade ? ` · <span style="color:${DESK_C.entry}">thick: plan entry/stop/target</span>` : ""}`;
+}
+
+const deskET = (t, withTime) => new Date(t * 1000).toLocaleString("en-US", withTime
+  ? { timeZone: ET, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }
+  : { timeZone: ET, month: "short", day: "numeric", year: "numeric" });
+const deskTick = (t) => new Date(t * 1000).toLocaleString("en-US", { timeZone: ET, month: "short", day: "numeric" });
+const deskYear = (t) => new Date(t * 1000).toLocaleString("en-US", { timeZone: ET, year: "numeric" });
+const deskHM = (t) => new Date(t * 1000).toLocaleTimeString("en-US", { timeZone: ET, hour: "2-digit", minute: "2-digit", hour12: false });
+
+function deskChartsDrop(key) {
+  // keep the zoom you left each chart at while the symbol and mode stay the same; a new symbol or mode starts fresh
+  for (const [tf, c] of Object.entries(DESK.charts)) {
+    if (DESK.chartKey === key) {
+      try { DESK.ranges[tf] = c.chart.timeScale().getVisibleLogicalRange(); } catch { /* removed */ }
+    }
+    try { c.chart.remove(); } catch { /* already gone */ }
+  }
+  if (DESK.chartKey !== key) DESK.ranges = {};
+  DESK.charts = {};
+  DESK.chartKey = key;
+}
+
+async function deskCharts() {
+  const s = DESK.data?.snapshot;
+  if (!s?.charts) return;
+  try {
+    await loadChartLibrary();
+  } catch (e) {
+    $$("#tab-desk .desk-chart").forEach((el) => { el.innerHTML = `<p class="small err-text">Charts: ${esc(e.message)}</p>`; });
+    return;
+  }
+  if (DESK.data?.snapshot !== s) return; // a newer read came in while the library loaded
+  for (const f of s.frames) {
+    const box = $(`#desk-chart-${CSS.escape(f.tf)}`), data = s.charts[f.tf];
+    if (!box || !data || !data.candles.length) continue;
+    DESK.charts[f.tf] = deskChart(box, f, data, s);
+  }
+  deskChartPlans();
+}
+
+function deskChart(box, f, data, s) {
+  const daily = f.tf === "1D" || f.tf === "1W";
+  const chart = LightweightCharts.createChart(box, {
+    autoSize: true,
+    layout: { background: { type: "solid", color: "#12161d" }, textColor: "#8a93a3", fontSize: 10 },
+    grid: { vertLines: { color: "#1a2029" }, horzLines: { color: "#1a2029" } },
+    rightPriceScale: { borderColor: "#232a36", minimumWidth: 62, scaleMargins: { top: 0.08, bottom: 0.08 } },
+    timeScale: { borderColor: "#232a36", timeVisible: !daily, secondsVisible: false, rightOffset: 3,
+      tickMarkFormatter: (t, type) => (type === 0 ? deskYear(t) : type <= 2 || daily ? deskTick(t) : deskHM(t)) },
+    localization: { timeFormatter: (t) => deskET(t, !daily) },
+    crosshair: { mode: 0 },
+    handleScroll: { mouseWheel: false, pressedMouseMove: true }, // the page scrolls with the wheel; drag to pan
+    handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: true },
+  });
+  const candles = chart.addCandlestickSeries({ upColor: DESK_C.up, downColor: DESK_C.down, borderVisible: false,
+    wickUpColor: DESK_C.up, wickDownColor: DESK_C.down, priceLineVisible: false, lastValueVisible: false });
+  candles.setData(data.candles.map((c) => ({ time: c.t, open: c.o, high: c.h, low: c.l, close: c.c })));
+  const line = (pts, color, width, style = 0) => {
+    const ser = chart.addLineSeries({ color, lineWidth: width, lineStyle: style, priceLineVisible: false, lastValueVisible: false,
+      crosshairMarkerVisible: false });
+    ser.setData(pts.map((p) => ({ time: p.t, value: p.v })));
+    return ser;
+  };
+  line(data.ema20, DESK_C.ema20, 1);
+  line(data.ema50, DESK_C.ema50, 1.5);
+  for (const ln of data.lines || []) line(ln.points, DESK_C.line, 1, 2);
+  const word = (w) => (/^(HH|HL)$/.test(w) ? DESK_C.up : /^(LH|LL)$/.test(w) ? DESK_C.down : "#cbd5e1");
+  candles.setMarkers(data.marks.map((m) => {
+    const parts = m.text.split(" · ");
+    return { time: m.t, position: m.side === "low" ? "belowBar" : "aboveBar", shape: "circle", size: 0.6,
+      color: parts.length === 1 ? word(parts[0]) : "#cbd5e1", text: m.text };
+  }));
+  for (const lv of data.levels) {
+    const color = /high/.test(lv.kind) ? DESK_C.high : /low/.test(lv.kind) ? DESK_C.low : DESK_C.close;
+    candles.createPriceLine({ price: lv.price, color, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: lv.id });
+  }
+  candles.createPriceLine({ price: s.price, color: DESK_C.now, lineWidth: 1, lineStyle: 0, axisLabelVisible: true, title: "now" });
+  const n = data.candles.length, saved = DESK.ranges[f.tf];
+  chart.timeScale().setVisibleLogicalRange(saved || { from: Math.max(0, n - (DESK_SHOW[f.tf] || 80)), to: n + 2 });
+  // hover: the candle's prices and, on a marked candle, what the mark stands for
+  const marks = Object.fromEntries(data.marks.map((m) => [m.t, m]));
+  const info = $(`#desk-chart-info-${CSS.escape(f.tf)}`);
+  const legend = info ? info.innerHTML : "";
+  chart.subscribeCrosshairMove((p) => {
+    if (!info) return;
+    const bar = p && p.time != null ? p.seriesData.get(candles) : null;
+    if (!bar) { info.innerHTML = legend; return; }
+    const m = marks[p.time];
+    info.innerHTML = `${esc(f.tf)} ${esc(deskET(p.time, !daily))}${daily ? "" : " ET"} · O ${num(bar.open)} H ${num(bar.high)} L ${num(bar.low)} C ${num(bar.close)}`
+      + (m ? ` · <b>${esc(m.text)}</b>: ${esc(m.detail)}` : "");
+  });
+  return { chart, candles, trade: s.trade_frames.includes(f.tf), plan: [] };
+}
+
+function deskChartPlans() {
+  // the plan you took (still followed) on this symbol and mode, else the plan card shown; on the trade charts only
+  const s = DESK.data?.snapshot;
+  if (!s) return;
+  const today = new Date().toLocaleDateString("en-US", { timeZone: ET });
+  const took = (DESK.watchData?.plans || []).find((p) => p.symbol === s.symbol && p.mode === s.mode
+    && (!p.done || new Date(p.took * 1000).toLocaleDateString("en-US", { timeZone: ET }) === today));
+  const run = (DESK.runs || []).find((x) => x.symbol === s.symbol && x.mode === s.mode && x.card?.status === "plan");
+  const ended = took?.done ? { stop: " (hit)", target: " (reached)", time: " (time up)" }[took.done] || ` (${took.done})` : "";
+  const lines = took
+    ? [["your plan entry" + (took.done ? " (ended)" : ""), took.entry, DESK_C.entry], ["your plan stop" + (took.done === "stop" ? ended : ""), took.stop, DESK_C.stop],
+      ["your plan target" + (took.done === "target" ? ended : ""), took.target, DESK_C.target]]
+    : run ? [["AI plan entry", run.card.entry?.price, DESK_C.entry], ["AI plan stop", run.card.stop?.price, DESK_C.stop],
+      ["AI plan target", run.card.target?.price, DESK_C.target]] : [];
+  for (const c of Object.values(DESK.charts)) {
+    for (const pl of c.plan) { try { c.candles.removePriceLine(pl); } catch { /* gone */ } }
+    c.plan = [];
+    if (!c.trade) continue;
+    for (const [title, price, color] of lines) {
+      if (price == null) continue;
+      c.plan.push(c.candles.createPriceLine({ price, color, lineWidth: 2, lineStyle: 0, axisLabelVisible: true, title }));
+    }
+  }
+}
+
+async function deskAskPlan() {
+  const btn = $("#desk-plan");
+  btn.disabled = true;
+  try {
+    const r = await api("/api/desk/plan", { body: { symbol: DESK.symbol, mode: DESK.mode, direction: DESK.dir } });
+    DESK.running = r.id;
+    $("#desk-status").innerHTML = '<span class="psy-spin"></span> The AI is planning; code checks each answer…';
+  } catch (e) {
+    toast(e.message, true);
+  }
+  btn.disabled = false;
+  deskRuns();
+}
+
+async function deskRuns() {
+  clearTimeout(DESK.runTimer);
+  try {
+    const r = await api("/api/desk/runs");
+    DESK.runs = r.runs || [];
+    DESK.decisions = r.decisions || [];
+  } catch {
+    DESK.runs = DESK.runs || [];
+  }
+  const going = DESK.runs.find((x) => x.status === "running");
+  if (!going && DESK.running) {
+    DESK.running = null;
+    $("#desk-status").textContent = "";
+  }
+  deskCard();
+  deskHistory();
+  deskChartPlans();
+  if (activeTab() === "desk") DESK.runTimer = setTimeout(deskRuns, going ? 1500 : 15000);
+}
+
+function deskLevel(l) {
+  if (!l) return "–";
+  return l.id === "NOW" ? `<b>${num(l.price)}</b>` : `<b>${num(l.price)}</b> <span class="small">${esc(l.text)}</span>`;
+}
+const deskLeft = (s) => (s >= 60 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s` : `${s} s`);
+
+function deskCard() {
+  const el = $("#desk-card");
+  const run = (DESK.runs || []).find((x) => x.symbol === DESK.symbol && x.mode === DESK.mode);
+  clearInterval(DESK.tick);
+  if (!run) {
+    el.innerHTML = `<div class="panel"><h3>AI trade plan</h3><p class="small muted">Press <b>Ask AI for a plan</b>. The AI may only pick entry, stop and
+      target from the levels on the left and cite the facts by ID; code checks the order of the prices, reward:risk of 1.5 or more, the time limit,
+      that every fact it cites leans its way, and that every major bigger-timeframe conflict is admitted. A failed answer goes back to it, twice at most.</p></div>`;
+    return;
+  }
+  const c = run.card || {};
+  const head = `<div class="panel-head"><h3>AI trade plan · ${esc(run.symbol)}</h3><span class="small muted">${when(run.started)} ET</span></div>`;
+  const ai = c.ai ? `<div class="small faint">${esc(c.ai.provider)} ${esc(c.ai.model)} · ${c.attempts} answer${c.attempts === 1 ? "" : "s"} · ${c.ai.tokens} tokens</div>` : "";
+  let body;
+  if (run.status === "running") {
+    body = '<p><span class="psy-spin"></span> Planning…</p>';
+  } else if (c.status === "plan") {
+    const dec = run.decision;
+    const left = Math.max(0, Math.round(c.expires - Date.now() / 1000));
+    const buttons = run.status === "waiting" && left > 0
+      ? `<div class="desk-choice"><button class="primary" data-choice="took" data-id="${esc(run.id)}">Took it</button>
+         <button data-choice="pass" data-id="${esc(run.id)}">Pass</button><span class="small muted" id="desk-left">good for ${deskLeft(left)}</span></div>`
+      : dec ? `<div class="small">You answered <b>${dec.choice === "took" ? "Took it" : "Pass"}</b> at ${when(dec.at)} ET${dec.price ? `, price ${num(dec.price)} (${num(dec.drift_pct, 2)}% from the plan)` : ""}${dec.expired ? ", after the card ran out" : ""}${dec.stale ? "; price had moved more than 0.3%" : ""}.</div>`
+        : '<div class="small muted">This card ran out without an answer.</div>';
+    const cites = (xs) => xs.map((x) => `<li>${esc(x.text)} <span class="faint">${esc(x.id)}</span></li>`).join("") || '<li class="muted">none</li>';
+    const trig = { now: "at the price now", break: "on a close through it", hold: "on a test that holds" }[c.entry?.trigger] || "";
+    body = `<div class="desk-plan ${c.direction === "up" ? "bull" : "bear"}">
+      <div class="desk-plan-dir">${c.direction === "up" ? "▲ Up (call)" : "▼ Down (put)"} · reward:risk <b>${num(c.rr)}</b> · ends ${when(c.until)} ET</div>
+      <table class="desk-plan-t"><tr><td>Entry</td><td>${deskLevel(c.entry)} <span class="small muted">${trig}</span></td></tr>
+        <tr><td>Stop</td><td>${deskLevel(c.stop)}</td></tr><tr><td>Target</td><td>${deskLevel(c.target)}</td></tr>
+        <tr><td>Time limit</td><td>${c.time_limit} ${esc(c.time_unit)}</td></tr></table>
+      <div class="small"><b>For it</b><ul class="desk-list">${cites(c.support || [])}</ul>
+      <b>Against it</b><ul class="desk-list">${cites(c.against || [])}</ul></div>
+      ${c.open === false ? `<div class="small warn-text">Made while the market was closed, from the last price (${when(c.price_t)} ET): "now" means at the next open, so check the price first.</div>` : ""}
+      ${buttons}<div class="small faint">Price when planned ${num(c.price)}. The prices and text are the code's; the AI chose which.</div></div>`;
+    if (run.status === "waiting" && left > 0) {
+      DESK.tick = setInterval(() => {
+        const s = Math.max(0, Math.round(c.expires - Date.now() / 1000));
+        const t = $("#desk-left");
+        if (t) t.textContent = s ? `good for ${deskLeft(s)}` : "ran out";
+        if (!s) { clearInterval(DESK.tick); deskCard(); }
+      }, 1000);
+    }
+  } else if (c.status === "no_trade") {
+    body = `<p><b>No trade.</b> The AI found no plan that passes the rules, because:</p>
+      <ul class="desk-list">${(c.reasons || []).map((x) => `<li>${esc(x.text)} <span class="faint">${esc(x.id)}</span></li>`).join("")}</ul>`;
+  } else if (c.status === "failed") {
+    body = `<p><b>No plan passed the checks</b> after ${c.attempts} answers. The last one failed on:</p>
+      <ul class="desk-list">${(c.errors || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  } else if (c.status === "ai_unavailable") {
+    body = `<p class="warn-text"><b>The AI couldn't answer:</b> ${esc(c.error)}</p>${(c.errors || []).length ? `<p class="small">Its last answer had failed on:</p><ul class="desk-list small">${c.errors.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+      <p class="small muted">The timeframe facts and levels on the left are code only and still current.</p>`;
+  } else {
+    body = `<p class="err-text">${esc(c.error || "Something went wrong.")}</p>`;
+  }
+  el.innerHTML = `<div class="panel">${head}${body}${ai}</div>`;
+}
+
+async function deskPositions() {
+  clearTimeout(DESK.posTimer);
+  const el = $("#desk-positions");
+  try {
+    const r = await api(`/api/desk/positions?mode=${DESK.mode}`);
+    const rows = (r.positions || []).map((p) => {
+      if (p.error) return `<li>${esc(p.position)}: <span class="err-text">${esc(p.error)}</span></li>`;
+      const [word, cls] = DESK_STATUS[p.alignment.status] || [p.alignment.status, ""];
+      const majors = p.alignment.conflicts.filter((c) => c.major).map((c) => esc(c.text)).join("; ");
+      return `<li><b>${esc(p.position)}</b> (${deskDirName(p.direction)}) <span class="psy-badge ${deskBadge(cls)}">${word}</span>${majors ? `<div class="small">${majors}</div>` : ""}</li>`;
+    }).join("");
+    el.innerHTML = `<div class="panel"><h3>Your positions vs the bigger timeframes</h3>
+      ${rows ? `<ul class="desk-list">${rows}</ul>` : '<p class="small muted">No positions: the position guard has none, or hasn\'t updated in the last 10 minutes (it runs while you hold positions).</p>'}</div>`;
+  } catch (e) {
+    el.innerHTML = `<div class="panel small err-text">Positions: ${esc(e.message)}</div>`;
+  }
+  if (activeTab() === "desk") DESK.posTimer = setTimeout(deskPositions, 60000);
+}
+
+function deskHistory() {
+  const name = { plan: "plan", no_trade: "no trade", failed: "failed checks", ai_unavailable: "AI unavailable", error: "error" };
+  const rows = (DESK.runs || []).slice(0, 12).map((r) => {
+    const c = r.card || {};
+    const dec = r.decision ? ` · ${r.decision.choice === "took" ? "took it" : "passed"}` : r.status === "waiting" ? " · waiting" : "";
+    return `<li><span class="faint">${when(r.started)}</span> ${esc(r.symbol)} ${r.mode === "day" ? "day" : "swing"} · ${r.status === "running" ? "running" : esc(name[c.status] || c.status || "")}${c.status === "plan" ? ` ${c.direction} R:R ${num(c.rr)}` : ""}${dec}</li>`;
+  }).join("");
+  $("#desk-runs").innerHTML = `<div class="panel"><h3>Plans this session</h3>${rows ? `<ul class="desk-list small">${rows}</ul>` : '<p class="small muted">None yet. Every run and your answers are also kept in logs/desk/.</p>'}</div>`;
+}
+
+// the background watch (paperbot/desk_watch.py): runs in the web service whether or not this tab is open
+async function deskWatch() {
+  clearTimeout(DESK.watchTimer);
+  const el = $("#desk-watch");
+  try {
+    const w = await api("/api/desk/watch");
+    DESK.watchData = w;
+    deskChartPlans();
+    const on = w.settings.enabled, ai = w.settings.ai;
+    const pos = Object.entries(w.positions || {}).map(([k, p]) => {
+      const [word, cls] = DESK_STATUS[p.status] || [p.status || "–", ""];
+      return `<li><b>${esc(k)}</b> <span class="psy-badge ${deskBadge(cls)}">${esc(word)}</span>
+        <span class="small muted">${p.mode === "day" ? "day trade" : "swing"} · checked ${when(p.checked)} ET at ${num(p.price)}</span>
+        ${p.ai_error ? `<div class="small warn-text">AI check: ${esc(p.ai_error)}</div>` : ""}</li>`;
+    }).join("");
+    const plans = (w.plans || []).slice(0, 5).map((p) => `<li>${esc(p.symbol)} ${p.direction === "up" ? "call/long" : "put/short"}: stop ${num(p.stop)},
+      target ${num(p.target)}, until ${p.until ? when(p.until) : "–"} ET · <b>${p.done ? ({ stop: "stop hit", target: "target reached", time: "time limit ended" }[p.done] || p.done) : "following"}</b></li>`).join("");
+    const log = (w.log || []).slice(0, 12).map((r) => `<li><span class="faint">${when(r.at)}</span> ${esc(r.text)}</li>`).join("");
+    el.innerHTML = `<div class="panel"><div class="panel-head"><h3>Background watch</h3>
+        <span class="small muted">${w.checked ? `last check ${when(w.checked)} ET` : "no check yet"}</span></div>
+      <label class="small"><input type="checkbox" data-watch="enabled"${on ? " checked" : ""}> Watch my positions every ${w.every_minutes} min of regular hours and alert my phone on changes</label><br>
+      <label class="small"><input type="checkbox" data-watch="ai"${ai ? " checked" : ""}> Ask the AI on a guard EXIT / Against you or a turn against (${(w.ai && w.ai.count) || 0} of ${w.ai_daily} today)</label>
+      <p class="small muted">Runs in the background even with this tab closed. Code checks the bigger charts and the plans you took (Took it); the AI only picks a verdict that code checks.</p>
+      ${pos ? `<ul class="desk-list">${pos}</ul>` : '<p class="small muted">No positions right now (from the position guard, while it is running).</p>'}
+      ${plans ? `<b class="small">Plans you took</b><ul class="desk-list small">${plans}</ul>` : ""}
+      ${log ? `<b class="small">Its alerts</b><ul class="desk-list small">${log}</ul>` : ""}</div>`;
+  } catch (e) {
+    el.innerHTML = `<div class="panel small err-text">Background watch: ${esc(e.message)}</div>`;
+  }
+  if (activeTab() === "desk") DESK.watchTimer = setTimeout(deskWatch, 30000);
+}
+
+loaders.desk = deskStart;
+if (activeTab() === "desk") deskStart();

@@ -69,7 +69,35 @@ the early work; `git log` has every commit message.
 | 12-10 | (next) | Charts tab: **1m ⇄ 5m arrows** on every chart (`‹ 1m` / `5m ›`, right edge, half-way down; `.ct-flip`). One click flips that chart between 1-minute and 5-minute candles; the button of the interval showing is highlighted; the dropdown still has every interval. Asked for so the owner doesn't pick from the dropdown each time. Tested in the browser (1m → 5m → 1m, highlight, no console errors). 638 tests |
 | 12-10 | (next) | Fix: **overnight candles on the Extended 4:00-20:00 chart.** Since Monday 2026-12-07 Alpaca's SIP returns the overnight market's candles too (20:00-4:00, about 260 a night), and `Market.minutes` passed them on: Extended charts got 20:00 and 00:00 candles (the owner's SPY 4h chart showed "Dec 7" twice, and an 18:46 after-hours high and a 20:00 low became swing points), and 24-hour charts had Robinhood's overnight candles twice. `Market.minutes` now keeps 4:00-20:00. Found while answering why the 4h chart had no line from the last 2-3 days (none qualified: the newest swing points weren't confirmed yet, or every line through them was closed through or broken). 639 tests |
 | 12-10 | (next) | Charts: the arrows step through **1m, 5m and 4h** (`‹ 1m 5m 4h ›`; `CT_FLIP`, `ctFlipStep`): `›` longer, `‹` shorter, or click one; the interval showing is highlighted and a dead-end arrow greyed out. 639 tests |
-| 12-10 | (next) | Market psychology: **Muse's emailed digest** (`musemail.py`). Reddit won't give paperbot API keys, but Muse (Meta's agent) can read Reddit and X; the owner set it to email a digest (`source | time | text | link`, then a Muse summary) at 7:45 AM/PM Central. Each read takes the newest one from the mailbox in `.env`, read-only; posts count under their subreddit (via Muse) or "More Reddit and X (via Muse)"; Muse's summary is its own panel, never counted. 644 tests |
+| 12-10 | (next) | Market psychology: **Muse's emailed digest** (`musemail.py`). Reddit won't give paperbot API keys, but Muse (Meta's agent) can read Reddit and X; the owner set it to email a digest (`source | time | text | link`, then a Muse summary) at 7:45 AM/PM Central. Each read takes the newest one from the mailbox in `.env`, read-only; posts count under their subreddit (via Muse) or "More Reddit and X (via Muse)"; Muse's summary is its own panel, never counted. The hand-off: a Claude scheduled task with the Gmail connector saves the digest at 7:55 AM/PM Central (`python -m paperbot.musemail save`); IMAP with an app password is the unused alternative. 646 tests |
+
+- **2026-12-13** AI desk tab: a new, separate tab (the owner asked that Charts, Dashboard and Report stay
+  untouched). Timeframe alignment by code (`htf.py`: 1W/1D/4h/1h, plus 15m/5m for day trades) and a LangGraph trade-plan
+  graph (`agents/`) where code lists candidate plans, the AI picks one, code checks it and loops back, and the card waits
+  for Took it / Pass (`interrupt`). Modes: 0DTE day trade, swing up to 1 week. From Claude's and Muse's research on
+  existing LangGraph trading projects. 34 new tests (680).
+
+- **2026-12-13** AI desk background watch and backtest fixes: a thread (`desk_checks`) checks your
+  positions against the bigger charts every 5 minutes of regular hours and after guard EXIT / Against you, follows the
+  plans you took, pushes "AI desk" alerts only on changes, and asks the AI (LangGraph `watch_graph`, checked by code) at
+  most 15 times a day. Plan rules from the 20-session backtest: stop 0.5 ATR+, reward:risk 1.5-6, day limits 20 min+, a
+  code gate against plans every bigger chart opposes. 692 tests.
+
+- **2026-12-13** Old data shown as now: the guard clears its positions when nothing is held; the Charts
+  card marks an old snapshot and expired options, dates old AI reads; `/api/coach` sends only held symbols and no
+  expired hold-off; one AI answer per position (an Nov 30 AVGO read with two leans popped up on every poll). 695 tests.
+
+- **2026-12-14** AI desk charts: a score strip and a candle chart in every timeframe card (EMAs, the
+  structure fact's four swing points, levels by ID, drawn lines, price now, your plan's entry/stop/target), from the
+  same closed candles as the facts (`htf.chart_series`, `desk.build(charts=True)`, `/api/desk?charts=1`). Found while
+  checking the background watch for the owner: it runs and caught the taken plan's stop (1m close 711.32 at 09:50,
+  said at 09:55), but ntfy.sh refused every phone alert from 09:46 (429, its daily limit), as on 12-10 and 12-11.
+
+- **2026-12-14** Phone alerts moved from ntfy.sh to Telegram (`alerts.provider: telegram` in config.yaml,
+  config.aggressive.yaml, config.scalp.yaml; the owner's bot token and chat ID in `.env`), because ntfy.sh's free tier
+  refused everything past ~250 a day. `TelegramChannel.send` now waits out a short 429 (up to 5 s, twice) and cuts
+  messages at 4,096 characters. Phone commands come from the Telegram chat too. Test alert and the bot's start alert
+  delivered 18:42 ET.
 
 ## Questions answered along the way (no code change)
 

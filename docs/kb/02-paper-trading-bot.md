@@ -59,8 +59,7 @@ shift every cutoff. Sizing assumes a stop-out loses 1.5× the stop distance; pas
 | `HALT_ALL` | Everything stops, exits too | `paperbot halt --all`, runaway protection |
 | `HALT_<date>` | Like HALT for the rest of that day | daily loss limit, `paperbot flatten`, phone `flatten` |
 
-`paperbot resume` clears `HALT` and `HALT_ALL` (not a daily halt). Phone commands (ntfy `NTFY_CONTROL_TOPIC`, or
-Telegram from the owner's chat ID only): `halt`, `flatten`, `status`. They can only make things safer.
+`paperbot resume` clears `HALT` and `HALT_ALL` (not a daily halt). Phone commands (Telegram since 2026-12-14, from the owner's chat ID only; before that ntfy `NTFY_CONTROL_TOPIC`): `halt`, `flatten`, `status`. They can only make things safer.
 
 ## Profiles
 

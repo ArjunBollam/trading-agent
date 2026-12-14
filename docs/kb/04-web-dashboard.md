@@ -34,6 +34,7 @@ in `paperbot/web/static/`: `index.html` (every tab's markup), `app.js` (shared h
 | Day trader | daytrader.js | `/api/daytrader*` | The ten day-trader-skill tools (`.claude/skills/`): every command (24) with every option (259) as a form field, read from the scripts themselves; Run / Stop / repeat every N min (while the page is open; a notification when an alert rings or an entry triggers); live output; the same command line to paste in a terminal; Your limits (`trader/config.json`); recent runs; the files in `trader/`. Paper only: no order buttons, trader-broker never runs |
 | Market psychology | psychology.js | `/api/psychology*` | What traders online are saying, read at 08:00 and 20:00 Central (config `psychology.at`) and on **Read now**: Claude's crowd mood, summary, calls vs puts, states of mind with checked quotes, themes, the contrarian view; the crowd lean counted by code; calls/puts mentions beside Cboe's put/call ratios (5 days); each source's status and counts; most named tickers; earlier reads; a paste box for Reddit and Facebook text. Information only |
 | Insider sells | insiders.js | `/api/insiders`, `/api/insiders/refresh` | Company insiders' sales and purchases from SEC Form 4s by filing day (last 10 weekdays): sales, buys and sells-vs-buys totals of price-checked lines; the largest of each (one insider at one company a row), the ones left out of the totals apart; by company, sold vs bought, searchable. See below. Information only |
+| AI desk | desk.js | `/api/desk`, `/api/desk/positions`, `/api/desk/plan`, `/api/desk/runs`, `/api/desk/decide` | Since 2026-12-13, a separate tab (the owner: keep Charts, Dashboard and Report as they are). Whether the 1W/1D/4h/1h charts are with or against an up (call) or down (put) trade, by code from closed candles; the levels; your positions against them; an AI trade plan from a LangGraph graph whose every answer code checks. 0DTE day trade or swing (up to 1 week) mode. See below. Information only |
 | Patterns | app.js | `/api/patterns` | Every pattern by group, each set to alert / log only / off |
 | Settings | app.js | `/api/settings`, `/api/config` | Every scanner setting with its description; changes go to `logs/settings.json` over config.yaml (applied by a running scan within one check); full config read-only |
 | Paper bot | app.js | `/api/killswitch`, `/api/commands`, `/api/commands/{name}`, `/api/journal` | Kill switch (halt AI entries, halt all, resume), command buttons with output, the day's journal |
@@ -76,6 +77,11 @@ Tab switching: `showTab(name)` in `app.js` toggles `.tab.active` and calls `load
 | `/api/daytrader/preview`, `/api/daytrader/run` | POST | The command line for a form (or why it's refused); start it |
 | `/api/daytrader/runs`, `/api/daytrader/runs/{id}?since=N`, `/api/daytrader/runs/{id}/stop` | GET/GET/POST | Runs (kept in memory until a restart), one run's output from character N, stop one |
 | `/api/daytrader/file?path=trader/...`, `/api/daytrader/config` | GET, GET/POST | Read a `trader/` file; the limits (validated against the pack's example; `paper` stays true) |
+| `/api/desk?symbol=&mode=day\|swing&charts=1` | GET | AI desk: the snapshot (each timeframe's facts, levels, verdict; alignment for up and down), symbols (positions + watchlists + SPY/QQQ), modes, this session's plan runs. With `charts=1` (the tab asks for it) also each timeframe's chart data (`snapshot.charts`). Cached 20 s, apart for with/without charts |
+| `/api/desk/positions?mode=` | GET | Each position the guard sees (logs/guard.json), with the alignment for its direction |
+| `/api/desk/plan` | POST | Start a plan run (`symbol`, `mode`, `direction` up/down/either) on a fresh snapshot; returns its id |
+| `/api/desk/runs`, `/api/desk/decide` | GET, POST | Runs in memory (until a restart) and the last 20 answers; answer a waiting card (`id`, `choice` took/pass) |
+| `/api/desk/watch` | GET, POST | The background watch: switches (`enabled`, `ai`), each position's last status, its alerts, the plans you took |
 | `/api/insiders?day=` | GET | Insider sells: a filing day's totals, largest sales and buys, by company, the 10 days offered with their totals; starts a read when the day is due |
 | `/api/insiders/refresh` | POST | Read the day's new filings now (refused while it's being read or once it's final) |
 | `/api/psychology` | GET | Market psychology: the latest read, progress, earlier reads, pastes (no text), sources, next read |
@@ -102,9 +108,13 @@ Tab switching: `showTab(name)` in `app.js` toggles `.tab.active` and calls `load
 - **Muse's emailed digest** (since 2026-12-10, `musemail.py`, `psychology.muse_read`): Muse (Meta's personal AI agent,
   no API) reads Reddit and X for the owner and emails a digest every weekday at 7:45 AM and 7:45 PM Central, subject
   "paperbot crowd read", just before the 8:00/20:00 reads: one post a line, `source | time | text word for word | link`,
-  then Muse's own summary under a "Muse summary" heading. Each read opens the mailbox in `MUSE_EMAIL` **read-only**
-  (IMAP `select(readonly=True)`, `BODY.PEEK`: nothing marked read, moved or deleted) and takes the newest such email of
-  the last 13 h. Lines wrapped by the mail are joined; other lines are left out and counted. Posts from a listed
+  then Muse's own summary under a "Muse summary" heading. **How it reaches paperbot (the owner's choice):** a Claude
+  scheduled task with the **Gmail connector** (signed in on Google's own page; no password in `.env`) finds the newest
+  digest at 7:55 AM/PM Central and saves it with `python -m paperbot.musemail save --at <Date header> --file <body>` to
+  `logs/psychology/muse-digest.json` (`musemail.save`/`saved`; `python -m paperbot.musemail check` says what it
+  holds). Each read takes it if its email is from the last 13 h. (Also built, unused: paperbot reading the mailbox
+  itself over IMAP, **read-only**, with `MUSE_EMAIL` and an app password `MUSE_EMAIL_APP_PASSWORD` in `.env`; the
+  owner found app passwords too fiddly. When both exist the newer email wins.) Lines wrapped by the mail are joined; other lines are left out and counted. Posts from a listed
   subreddit (r/wallstreetbets, "WSB", r/stocks...) count under it (state **via Muse**, so WSB still counts double);
   the rest (r/options, r/thetagang, X replies...) under **More Reddit and X (via Muse)**. Muse's summary is shown as
   its own panel and given to Claude marked second-hand; it never counts in the crowd lean. paperbot can't check the
@@ -125,6 +135,113 @@ Tab switching: `showTab(name)` in `app.js` toggles `.tab.active` and calls `load
 - 2026-12-06: the first live read worked for StockTwits (291 messages), Cboe (5 days), Yahoo (19) and Benzinga (25),
   but the summary failed: **the Anthropic account has no API credit**. The coach uses Groq's free tier instead, but
   Groq's ~8,000 tokens a minute can't take a 9,000+ token read.
+
+## AI desk tab (`desk.py`, `htf.py`, `agents/`, since 2026-12-13)
+
+A tab of its own, at the owner's request: "make all the changes ... completely in a new tab", so the Charts, Dashboard
+and Report tabs they rely on stay exactly as they were. It reads the same candles, lines and positions and changes none
+of them (the only edits to shared files are added routes in server.py, a nav button, section and script tag in
+index.html, and CSS rules scoped to `#tab-desk`). Plan behind it: research by Claude and Muse (2026-12-13), both finding
+no public project that does this; both recommend code computes and decides, the AI only picks among code's options.
+
+**Modes** (`htf.MODES`): **0DTE day trade**: trade charts 15m and 5m, bigger charts checked 1W, 1D, 4h, 1h; time limits in
+minutes (20-390, ending by 16:00 ET; 5-390 until the 12-13 backtest, where 5-minute plans closed on noise). **Swing (up to 1 week)**: trade charts 1D and 4h, checked 1W and 1h; time limits
+1-5 trading days.
+
+**Timeframe facts** (`htf.read_frame`, code only, closed candles only: `htf.closed`; a 4h candle closes at 13:30 or
+16:00, a day at 16:00, a week at Friday 16:00). 1h/4h from 40 sessions of 1-minute candles resampled from 9:30 (as the
+keeper and Charts do), 5m/15m from 5 sessions, 1D from Alpaca daily (2 years), 1W from those days (Monday-Friday,
+stamped with the first day). Each fact has an ID (`4h.F1`) and a lean: structure from the last two swing highs and lows
+(3 candles each side: higher highs and higher lows = up), close vs the 50 EMA, the 20 EMA's slope over 3 candles (flat
+under 0.05 ATR), smart-money swing bias (`smc.py`, with its latest BOS/CHoCH), premium/discount zone, the latest QQE
+signal within 20 candles, RSI 14 (over 70 / under 30 lean), a candle pattern on the last closed candle (not disabled or
+log-only ones). **Verdict**: structure counts 2; 50 EMA, 20 EMA slope, smart money, QQE 1 each; +3 or more bullish, -3 or
+less bearish, else mixed. **Levels** with IDs: the two nearest unbroken swing highs above and lows below (`4h-SH1`),
+20/50 EMAs, the last closed day's and week's high/low/close (`1D-PDH`, `1W-PWL`...), for day trades the session's VWAP,
+high and low of day (`5m-VWAP`, `5m-HOD`), and unbroken lines from logs/drawings.json drawn on 5m/1h/4h (`4h-LN1`).
+
+**Against your trade** (`htf.against`): for each bigger chart, a conflict when its verdict is the other way (major when
+its structure is), or when its swing point, prior high/low or line (not closes or EMAs: `WALLS`) is in the way within
+**one 1-hour ATR** (day) or **half a daily ATR** (swing) (`desk.NEAR_DAY/NEAR_SWING`). Why not each timeframe's own ATR:
+the first version flagged a weekly low 6 points away for a 0DTE put (half a 24-point weekly ATR), so both directions
+read "Against" on 12-13. Status: against (any major), caution, clear. Plus the nearest level ahead on any chart.
+
+**Trade plan graph** (`agents/plan_graph.py`, LangGraph, `agents/runner.py` runs it in a thread):
+planner (AI) -> verify (code) -> back to planner with the failed checks (3 answers at most) -> finish -> decide
+(`interrupt()`: waits for Took it / Pass; on resume the node starts over, re-reads the price and marks the answer stale
+past 0.3% or expired past the card's 3 min (day) / 30 min (swing)). **Code builds the candidates** (`candidates()`): entry
+now, on a close through the nearest level ahead or a hold of the nearest behind (within 1 trade-chart ATR); the two
+nearest stops at least 0.5 ATR away (0.25 until 12-13); the two nearest targets with reward:risk 1.5 to 6 that can be reached in the
+mode's longest time limit; up to 5 per direction (U1.., D1..), with the bigger-timeframe levels in the way. The AI only
+picks a candidate (or no trade), a time limit and fact IDs for and against; it writes no prose, so the card shows only
+the code's prices and text (convention: never show an AI's wording about price moves). **Checks** (`check()`): IDs
+exist; price order; entry distance; stop distance; reward:risk; the time limit is long enough (`needs()`: about
+(distance / (2 x ATR))^2 trade-chart candles, as price travels about ATR x sqrt(candles)); at least two support facts,
+all leaning the plan's way; every major conflict and every bigger-timeframe level in the way listed as against.
+No candidates: "no trade" without asking the AI. Why candidates: on 12-13 the free model, asked to assemble entry, stop
+and target itself, put them the wrong way round and invented IDs (code caught each); picking a candidate passed first
+time. The AI: the AI read's provider and models (config `scan.ai_monitor_*`, Groq gpt-oss-20b by default,
+`agents/ask.py`), its own prompt and schema; a per-minute rate limit is waited out once. A plan prompt is ~3,500 tokens.
+Every run and answer: `logs/desk/runs.jsonl`, `decisions.jsonl` (the start of a track record). Threads are in memory
+(`InMemorySaver`): a waiting card doesn't survive a restart.
+
+**Rules changed after the 12-13 backtest** (20 SPY sessions, Nov 13-Dec 11, no look-ahead; report in the owner's
+`~/paperbot/reports/`): stops 0.5 ATR at least, reward:risk 6 at most (`MAX_RR`: higher only came from noise-close stops,
+both such AI picks were stopped), day time limits 20 minutes at least, and a code **gate** (`plan_graph.gate`): no
+candidates in a direction every chart of `GATE` (day 1h/4h/1D, swing 1D/1W) points against (the AI had picked calls
+against the bigger charts 4 times in 14 plans when only asked to prefer agreement).
+
+**60-session backtest after the fixes** (Sep 18-Dec 11, SPY 759.7 -> 707.3; report in `~/paperbot/reports/`): code's
+candidates break even before option costs (day +0.02R, swing +0.04R per plan, medians negative). The alignment check
+**does not predict** results: per moment, day calls marked clear averaged -0.18R vs -0.00R against; puts -0.04R vs
++0.07R (the 20-session hint the other way came from 18 "clear" moments in one downtrend). The tab says so under the
+alignment panel; treat the status as context. AI picks on the same 16 moments after the fixes: 6 wins of 10, -0.07R
+average (no reward:risk over 6, no 5-minute limits). **Structure-only test** (12-13, same 60 sessions, gate off, also
+held to the close / 5 days; report "AI desk structure-only test"): six definitions of "against" (any/2-of-3/all-3
+charts' structure, verdicts only, and the reverse "with"); the structure-only ones point the right way for calls
+(-0.03 to -0.08R, -0.15R held to the close) but t under 1.3, so not trusted; calls *with* the bigger charts' structure
+did worst (-0.36R, t -2.9: the Sept-Oct tops before the slide). No rule changed; next would be ~250 sessions on
+SPY/QQQ/NVDA testing only the structure-only rule, decided in advance.
+
+**Charts** (since 2026-12-14; the owner: "I need something more visual like charts for the research, not just these
+empty tables and boxes"). A **score strip** (SVG) puts every timeframe's score on one -6..+6 scale (structure 2 + four 1s)
+with dashed lines at the +/-3 verdict gates; * marks the trade charts. Each timeframe card has a **candle chart**
+(lightweight-charts, 230 px) drawn only from what the code judged (`htf.chart_series`, `desk.build(charts=True)`):
+the same closed candles (1W 104, 1D 250, 4h 120, 1h 160, 15m 130, 5m 160; first view 70-120), the 20 EMA (amber) and
+50 EMA (blue) from the same series as the facts, the **four swing points the structure fact compares** (older "H"/"L",
+newer "HH"/"LH"/"EH" and "HL"/"LL"/"EL", green when bullish, red when bearish; one mark a candle, a candle that is both
+says both), the timeframe's flat levels as dashed lines titled by ID (swing highs/prior highs red, lows green, closes
+grey; EMAs, VWAP and lines aren't flat so aren't drawn as levels), unbroken drawn lines along their real path (purple,
+dotted, `desk._line_paths`, same IDs as `_lines`), the price now (white), and on the trade charts the plan: the one you
+took today (thick: entry blue, stop red, target green; after it ends it stays, titled "(ended)", "stop (hit)",
+"target (reached)"), else the latest AI plan card. Hover shows the candle's ET time and OHLC and, on a marked candle,
+the swing price and time. The mouse wheel scrolls the page (drag to pan, drag the axis to zoom); each chart keeps your
+zoom across the minute refresh while symbol and mode stay the same. Test `test_each_chart_marks_the_swing_points_its_
+structure_fact_names`. Checked 12-14 on live SPY: every mark matched its fact in both modes.
+
+**Background watch** (`desk_watch.py`, thread `desk_checks` in server.py, since 2026-12-13; the owner: "make it run in
+the background"). Runs whether or not the tab is open, regular hours only, on the guard's positions (logs/guard.json)
+while the guard has updated in the last 10 minutes (`GUARD_FRESH`; Friday's expired SPY call stayed in guard.json over
+the weekend). Every 5 minutes, and at once after a guard EXIT or Against you: each position against the bigger charts
+(day mode for calls and puts, swing for shares; `mode_for`), code only. Phone alerts ("AI desk: SYMBOL", through the
+same channel as the guard) **only on a change**: the first check of a position, its status changing (high priority when
+it turns against), a new major conflict. **Plans you took** (Took it saves the card to `logs/desk/plans.json`) are
+followed on settled 1-minute closes since then: stop closed through (high), target reached, time limit over, each once.
+**AI check** (`agents/watch_graph.py`, LangGraph ask -> verify -> one retry): on a guard EXIT / Against you or a turn to
+against; the AI picks intact / at risk / broken and cites code's fact IDs; code checks it (broken needs the plan's stop
+closed through or a major conflict; intact needs the stop holding and two facts leaning the position's way); the alert
+is the verdict and the cited facts' text (110 characters each, `short`). At most once per position per 10 minutes and 15
+a day (`AI_COOLDOWN`, `AI_DAILY`), so the AI read keeps its free allowance. Switches on the tab (`/api/desk/watch`).
+**What it did on 12-14 (the first real day), checked against its logs:** it ran every 5 minutes and alerted on the 705 puts;
+each time the owner added contracts (1x, 4x, 5x, 6x, 7x) the key (`position` text, with the count) was new, so it sent
+"Watching..." again: 5 alerts for one position. The plan taken at 09:46 (put, stop 711.25) had a 1-minute close of
+711.32 at 09:50; the watch said so at 09:55 (plans are followed only on its 5-minute pass). **Neither reached the
+phone: ntfy.sh answered 429 Too Many Requests from 09:46 ET.** ntfy.sh's free tier allows about 250 messages a day
+per address: the scanner had sent ~200 by the open (from 04:00, mostly "BUY/SELL against the bigger picture"), and on
+12-10 (668 refused) and 12-11 (372 refused) the same happened. Every refusal is in the day's journal as
+`alert_failed`. The owner chose Telegram, which has no daily cap (switched 12-14 evening, see 07). Not changed yet: following taken plans every minute; one key a contract, not a count.
+Verified 12-13 on real SPY data with a pretend call and EXIT: "against" (1D structure down, the Dec 11 high 3.32 above),
+AI check "at risk" citing four code facts, accepted first time.
 
 ## Insider sells tab (`insiders.py`, since 2026-12-08)
 
@@ -181,7 +298,7 @@ scan (print-only), outlook, test-alert, and the ones that change things and ask 
 ## Background threads in the web service
 
 `morning_reports` (the 10:00 Central report), `alert_checks` (every 15 s: alerts, line keeper each minute, position
-guard, Trend line sim live step each minute 9:31-16:02), `ai_checks` (the AI read). Helpers: `market_for(c)` (one cached
+guard, Trend line sim live step each minute 9:31-16:02), `ai_checks` (the AI read), `desk_checks` (the AI desk's background watch). Helpers: `market_for(c)` (one cached
 `Market` with Alpaca and, if `ROBINHOOD_MCP_URL` is set, Robinhood candles), `today_close(now)` (exchange calendar,
 13:00 on half days, cached per day), `live_minutes(market, sym, now)` (the 1-minute candles the guard, keeper and AI
 judge).

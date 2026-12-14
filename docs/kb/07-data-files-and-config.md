@@ -25,6 +25,7 @@
 | `optionflow/` | web (Charts tab, Options volume switch) | Charts tab | `<SYMBOL>_<date>.json` per finished day: option volume per minute (calls, puts) and its big sweeps; never fetched again |
 | `insiders/` | web (Insider sells tab) | Insider sells tab | `<day>.json` per filing day: every Form 4 read (its sale and purchase lines, counts of other codes), daily low/high per symbol and day, `complete` once read after EDGAR closed |
 | `psychology/` | web (twice a day) | web Market psychology | `latest.json` (newest read), `history.jsonl` (one line a read), `status.json` (progress or error), `pastes.json` (pasted text, 4 MB at most) |
+| `desk/` | web (AI desk tab) | web AI desk | `runs.jsonl` (every plan run: symbol, mode, the AI's answers, the failed checks, the card), `decisions.jsonl` (your Took it / Pass, with the price then and its drift). `plans.json` (plans you took, followed by the watch), `watch.json` (the watch's switches and last status per position, its AI count), `watch_log.jsonl` (every alert it sent). `test-runs-2026-12-13/`: the runs made while building it |
 
 ## `trader/` (gitignored): the day-trader-skill tools' files
 
@@ -53,7 +54,12 @@ Top-level blocks:
   stop off, close-all off.
 - `orders:` entry offset 0.2 of the half-spread, entry TTL 5 min.
 - `llm:` provider groq, tool calls, candidates, proposals, per-provider blocks, `fallbacks`.
-- `alerts:` ntfy (ntfy.sh), dedupe 600 s.
+- `alerts:` telegram (since 2026-12-14, in config.yaml, config.aggressive.yaml and config.scalp.yaml: ntfy.sh's free
+  tier stopped at ~250 messages a day), dedupe 600 s. `.env`: `TELEGRAM_BOT_TOKEN` (from @BotFather) and
+  `TELEGRAM_CHAT_ID` (the owner's private chat with the bot; `load_dotenv` skips empty lines, so a filled line later in
+  the file wins). The bot service runs `--profile aggressive`, so it reads config.aggressive.yaml, not config.yaml.
+  Telegram takes about 1 message a second in one chat: on 429 `TelegramChannel.send` waits `retry_after` (up to 5 s,
+  twice), else logs `alert_failed`. Messages are cut at 4,096 characters.
 - `orderflow:` enabled, feed iex, check_mode filter, etc.
 - `scan:` everything the scanner and the web's background features use: watchlist, bar_minutes 5, cooldown 30, RSI
   30/70, min_cross_atr 0.2, vwap_touch_atr 0.1, live_symbols [SPY], tick_seconds 10, sessions, pattern groups, log-only

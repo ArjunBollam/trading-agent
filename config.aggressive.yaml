@@ -119,7 +119,7 @@ llm:
     #   model: openai/gpt-oss-120b:free
 
 alerts:
-  provider: ntfy
+  provider: telegram
   ntfy_server: https://ntfy.sh
   notify_rejections: false
   dedupe_seconds: 300

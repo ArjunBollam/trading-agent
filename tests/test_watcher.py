@@ -7,6 +7,7 @@ import threading
 from datetime import datetime
 
 import httpx
+import pytest
 from fakes import CALL, ET, RecordingChannel
 
 from paperbot.app import build_app
@@ -120,6 +121,32 @@ def test_telegram_ignores_other_chats(tmp_path):
     client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=updates)))
     ch = TelegramChannel("token", "42", tmp_path / "t.json", http=client)
     assert ch.poll_commands() == ["status"]
+
+
+def test_telegram_waits_out_a_short_burst_limit_and_gives_up_on_a_long_one(tmp_path):
+    calls = []
+
+    def reply(wait):
+        def handler(request):
+            calls.append(request)
+            if len(calls) == 1:
+                return httpx.Response(429, json={"ok": False, "parameters": {"retry_after": wait}})
+            return httpx.Response(200, json={"ok": True})
+        return handler
+
+    slept = []
+    ch = TelegramChannel("token", "42", tmp_path / "t.json", http=httpx.Client(transport=httpx.MockTransport(reply(2))))
+    ch.sleep = slept.append
+    ch.send("AI desk: SPY", "x" * 5000, "high", [])
+    assert slept == [2.0] and len(calls) == 2
+    assert len(json.loads(calls[-1].content)["text"]) == 4096
+    calls.clear()
+    slept.clear()
+    ch = TelegramChannel("token", "42", tmp_path / "t.json", http=httpx.Client(transport=httpx.MockTransport(reply(30))))
+    ch.sleep = slept.append
+    with pytest.raises(httpx.HTTPStatusError):
+        ch.send("t", "m", "default", [])
+    assert slept == [] and len(calls) == 1
 
 
 def test_single_instance_lock(tmp_path):

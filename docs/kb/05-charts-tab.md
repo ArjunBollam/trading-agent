@@ -168,8 +168,27 @@ linekeeper.json) with its `clock`: a keeper whose saved clock differs drops its 
 starts again. Until 2026-11-30 the 1h/4h keepers ran on extended hours (4:00-20:00, clock `ext`): on the owner's
 Regular hours charts their lines broke into dashed pieces at every night, and 1h lines showed on 4h and the other way
 round ("Why the fuck is the 4-hour chart looking like this?"). The guard counts all of them as lines.
+A 5m chart can show **no keeper lines** while the 1m chart has several, without anything being wrong: on 2026-12-11
+the owner's 11:53 SPY 5m chart had none. SPY climbed steadily from the 10:00 low (701.79) to 711.43 at 11:30, and no
+5-minute pullback low was lower than the 3 candles each side of it. That left one swing low and two rising swing
+highs, so there was no line to draw, while the 1m keeper drew up lines from 10:43, 10:50 and 11:04. The same keeper
+drew 5m lines that day on NVDA, AAPL and ANT. A replay of the 5m rules over 12-02 to 12-10 found 3-5 SPY lines a day,
+the first at 10:30-12:15. Two-candle swings would add about one line a day but still none on 12-11; one-candle swings
+roughly double the count (2 on 12-11). The owner chose to keep the 3-candle swings (2026-12-11); the guard counts
+these lines, so more of them would mean more guard events.
 
 ## The position guard (`guard.py`, `/api/guard`, `logs/guard.json`, `logs/guard_log.jsonl`)
+
+**Old data shown as now (fixed 2026-12-13).** On Sunday Dec 13 the owner's Charts tab still showed Friday's expired
+"750x SPY 710 call 12-11: HOLD +$625, expires today", Friday's "today's free Groq allowance is used up", and kept
+popping "Groq: AVGO mixed for short 100 AVGO", a Nov 30 read of a position long gone. Causes and fixes:
+- The guard only runs while the scanner lists positions, so it never cleared its last ones: `Guard.clear` now empties
+  `positions` (events kept) when the scanner has read the account and you hold nothing (`alert_checks`).
+- The card says when its snapshot is over 10 minutes old ("may be sold or expired"), shows "Expired" instead of
+  "Expires today" for an option from an earlier day, and dates old AI reads and check-ins (`when()`).
+- `/api/coach` sends reads only for symbols the guard holds now, and drops a hold-off message once its retry time passed.
+- The AI had answered AVGO twice ("against" and "mixed"); `coach.validate` keeps one answer per position, and the
+  page announces a lean change only for a new read of a symbol you hold, once per position (`ctgPoll`).
 
 Every 15 s (Sun 20:00-Fri 20:00), each Robinhood position (from `scan_state.json`) against the lines on its symbol, on
 settled 1-minute closes (`b.t + 1m20s <= now`) from `live_minutes()`. Calls/long shares: the floor is the nearest

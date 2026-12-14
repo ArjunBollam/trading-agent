@@ -6,7 +6,12 @@ digest every weekday at 7:45 AM and 7:45 PM Central, just before paperbot's 8:00
 "paperbot crowd read": one post a line as `source | time | text word for word | link`, and Muse's own summary at the
 end under a "Muse summary" heading. Muse has no API, so email is the hand-off.
 
-paperbot only reads: the mailbox is opened read-only and messages are fetched with BODY.PEEK, so nothing is marked read,
+Two ways in, so the owner can pick: (1) a Claude scheduled task with the Gmail connector (the owner's choice on
+2026-12-10, signing in on Google's own page) fetches the newest digest at 7:55 AM/PM Central and saves it with
+`python -m paperbot.musemail save` to logs/psychology/muse-digest.json (`save`, `saved`); (2) paperbot reads the
+mailbox itself over IMAP when MUSE_EMAIL and MUSE_EMAIL_APP_PASSWORD are in .env (`latest`).
+
+Over IMAP paperbot only reads: the mailbox is opened read-only and messages are fetched with BODY.PEEK, so nothing is marked read,
 moved or deleted. The address and an app password are the owner's, in .env (MUSE_EMAIL, MUSE_EMAIL_APP_PASSWORD;
 MUSE_IMAP_HOST defaults to Gmail's; MUSE_FROM, if set, only takes mail from that sender). Neither is ever logged or shown.
 """
@@ -15,12 +20,14 @@ from __future__ import annotations
 
 import email
 import imaplib
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.policy import default as email_policy
 from email.utils import parsedate_to_datetime
 from html import unescape
+from pathlib import Path
 from typing import Any, Callable
 
 SUBJECT = "paperbot crowd read"
@@ -107,6 +114,80 @@ def latest(host: str, user: str, password: str, now: datetime, sender: str = "",
             pass
 
 
+# ---- the digest a Claude task saved (Gmail connector) ------------------------------------------------------------
+
+FILE = "muse-digest.json"
+
+
+def save(folder: Path, at: datetime, body: str) -> Path:
+    """Keep the digest the Claude task fetched: logs/psychology/muse-digest.json, {"at", "saved", "body"}."""
+    if at.tzinfo is None:
+        raise ValueError("the email's time needs its timezone")
+    if not body.strip():
+        raise ValueError("the email body is empty")
+    folder.mkdir(parents=True, exist_ok=True)
+    out = folder / FILE
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"at": at.isoformat(), "saved": datetime.now(timezone.utc).isoformat(),
+                               "body": body[:2_000_000]}))
+    tmp.replace(out)
+    return out
+
+
+def saved(folder: Path, now: datetime, hours: int = HOURS) -> dict | None:
+    """The saved digest if its email is from the last `hours`: {"at": datetime, "body": str}, else None."""
+    try:
+        d = json.loads((folder / FILE).read_text())
+        at = datetime.fromisoformat(d["at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if at.tzinfo is None or not now - timedelta(hours=hours) <= at <= now + timedelta(minutes=10):
+        return None
+    return {"at": at, "body": str(d.get("body") or "")}
+
+
+def _parse_when(s: str) -> datetime:
+    s = s.strip()
+    if s.isdigit():  # epoch seconds or milliseconds, as some mail APIs give it
+        n = int(s)
+        return datetime.fromtimestamp(n / 1000 if n > 10**11 else n, timezone.utc)
+    try:
+        return parsedate_to_datetime(s)  # "Wed, 10 Dec 2026 19:45:02 -0600", as an email's Date header
+    except (TypeError, ValueError):
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`python -m paperbot.musemail save --at "<the email's date>" --file <body.txt>` (the Claude task's hand-off), or
+    `python -m paperbot.musemail check`: what the next read would take."""
+    import argparse
+    import sys
+
+    ap = argparse.ArgumentParser(prog="python -m paperbot.musemail")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sv = sub.add_parser("save", help="save a digest email's text for the next Market psychology read")
+    sv.add_argument("--at", required=True, help="the email's date, with its timezone")
+    sv.add_argument("--file", required=True, help="a text file holding the email's body ('-' for stdin)")
+    sub.add_parser("check", help="say what the saved digest holds")
+    a = ap.parse_args(argv)
+    folder = Path(__file__).resolve().parent.parent / "logs" / "psychology"
+    if a.cmd == "save":
+        body = sys.stdin.read() if a.file == "-" else Path(a.file).read_text()
+        at = _parse_when(a.at)
+        out = save(folder, at, body)
+        posts, summary, skipped = parse(body)
+        print(f"saved {out}: email of {at.isoformat()}, {len(posts)} posts, summary {len(summary)} characters, "
+              f"{skipped} other lines left out")
+        return 0
+    got = saved(folder, datetime.now(timezone.utc))
+    if not got:
+        print(f"no digest from the last {HOURS} h in {folder / FILE}")
+        return 1
+    posts, summary, skipped = parse(got["body"])
+    print(f"email of {got['at'].isoformat()}: {len(posts)} posts, summary {len(summary)} characters, {skipped} left out")
+    return 0
+
+
 # ---- reading the digest -----------------------------------------------------------------------------------------
 
 _HEADING = re.compile(r"^[\W_]*muse summary[\W_]*$", re.I)
@@ -158,3 +239,7 @@ def parse(body: str) -> tuple[list[Post], str, int]:
             continue
         posts.append(Post(parts[0].strip("*_ "), parts[1], text, link))
     return posts[:MAX_POSTS], "\n".join(summary).strip()[:4000], skipped
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

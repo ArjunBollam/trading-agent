@@ -242,6 +242,20 @@ class Guard:
         except (OSError, ValueError):
             return {"updated": None, "positions": [], "events": [], "seen": []}
 
+    def clear(self, now: datetime) -> bool:
+        """You hold nothing now (the scanner says so): take the last positions off, keep the events. Until 2026-12-13 the
+        guard simply stopped running, so a position sold or expired on Friday (750x SPY 710 call 12-11) stayed on the
+        Charts tab all weekend as "HOLD +$625, expires today". Returns whether anything changed."""
+        saved = self.load()
+        if not saved.get("positions"):
+            return False
+        saved.update({"positions": [], "updated": now.isoformat()})
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(saved))
+        tmp.replace(self.path)
+        return True
+
     def run(self, state: dict, candles, drawings, tz, now: datetime, send=None, close_at: datetime | None = None,
             note=None) -> list[dict]:
         """One pass: `candles(symbol)` gives 1-minute candles, `drawings(symbol)` the saved lines, `close_at` today's

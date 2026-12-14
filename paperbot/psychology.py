@@ -885,7 +885,7 @@ def read_all(cfg: Any, root: Path, store: Store, now: datetime | None = None, ht
                 status[s["id"]] = {"state": "error", "note": f"couldn't read: {e}"}
 
         step("Reading Muse's emailed digest")
-        muse_info, muse_posts = muse_read(root, now, muse_imap)
+        muse_info, muse_posts = muse_read(root, now, muse_imap, store.dir)
         for sid, n in Counter(it.source for it in muse_posts).items():
             when = muse_info["at_et"]
             if sid == "muse":
@@ -985,22 +985,30 @@ def muse_source(name: str) -> str:
     return "muse"
 
 
-def muse_read(root: Path, now: datetime, imap: Any = None) -> tuple[dict, list[Item]]:
-    """The newest Muse digest (paperbot/musemail.py) as items, and what the page says about it."""
+def muse_read(root: Path, now: datetime, imap: Any = None, folder: Path | None = None) -> tuple[dict, list[Item]]:
+    """The newest Muse digest (paperbot/musemail.py) as items, and what the page says about it: the one a Claude task
+    saved through the Gmail connector (logs/psychology/muse-digest.json), or, with MUSE_EMAIL and
+    MUSE_EMAIL_APP_PASSWORD in .env, the mailbox read over IMAP; the newer of the two."""
     from . import musemail
 
     info: dict = {"at": None, "at_et": None, "posts": 0, "summary": "", "skipped": 0}
+    got = musemail.saved(folder, now) if folder else None
     user, password = _env(root, "MUSE_EMAIL"), _env(root, "MUSE_EMAIL_APP_PASSWORD")
-    if not (user and password):
-        info["status"] = {"state": "setup", "note": "Not set up: add MUSE_EMAIL and MUSE_EMAIL_APP_PASSWORD (an app "
-                          "password for that mailbox) to .env, and Muse's digest emails get read here."}
-        return info, []
-    try:
-        kw = {"imap": imap} if imap else {}
-        got = musemail.latest(_env(root, "MUSE_IMAP_HOST") or "imap.gmail.com", user, password, now,
-                              _env(root, "MUSE_FROM"), **kw)
-    except Exception as e:  # never stops the rest of the read
-        info["status"] = {"state": "error", "note": f"Couldn't read the mailbox: {e}"}
+    if user and password:
+        try:
+            kw = {"imap": imap} if imap else {}
+            mail = musemail.latest(_env(root, "MUSE_IMAP_HOST") or "imap.gmail.com", user, password, now,
+                                   _env(root, "MUSE_FROM"), **kw)
+            if mail and (got is None or mail["at"] > got["at"]):
+                got = mail
+        except Exception as e:  # never stops the rest of the read
+            if got is None:
+                info["status"] = {"state": "error", "note": f"Couldn't read the mailbox: {e}"}
+                return info, []
+    elif got is None and not (folder and (folder / musemail.FILE).exists()):
+        info["status"] = {"state": "setup", "note": "Not set up yet: a Claude task with the Gmail connector saves "
+                          "Muse's digest here at 7:55 AM and 7:55 PM Central (or put MUSE_EMAIL and "
+                          "MUSE_EMAIL_APP_PASSWORD in .env for paperbot to read the mailbox itself)."}
         return info, []
     if not got:
         info["status"] = {"state": "none", "note": f"No \"{musemail.SUBJECT}\" email from Muse in the last "

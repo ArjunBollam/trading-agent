@@ -55,6 +55,7 @@ from ..market import around_the_clock
 from .. import linekeeper
 from ..coach import Coach
 from .. import insiders, psychology
+from .. import desk as desk_mod
 from ..daytrader import DayTrader, Refused
 from ..trendlines import Drawings
 from ..watchlists import Watchlists
@@ -538,8 +539,21 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
         return JSONResponse({"symbol": sym, "drawings": drawings(c).get(sym) if sym else []})
 
     async def coach_view(request: Request) -> Response:
-        """Claude's latest read on each symbol you hold (paperbot/coach.py)."""
-        return JSONResponse(Coach(cfg().log_dir).load())
+        """The AI's latest read on each symbol you hold now (paperbot/coach.py). Reads of symbols you no longer hold stay
+        in logs/coach.json but aren't sent: a page used to compare them on every poll (a Nov 30 AVGO read popped up on
+        Dec 13). A hold-off message whose retry time has passed isn't sent either ("today's allowance is used up" from
+        Friday, shown on Sunday)."""
+        c = cfg()
+        data = Coach(c.log_dir).load()
+        held = {p.get("symbol") for p in Guard(c.log_dir).load().get("positions") or []}
+        data["symbols"] = {k: v for k, v in (data.get("symbols") or {}).items() if k in held}
+        at = data.get("retry_at")
+        try:
+            if data.get("status") and at and datetime.now(c.schedule.tz) >= datetime.fromisoformat(at):
+                data["status"] = None
+        except ValueError:
+            pass
+        return JSONResponse(data)
 
     async def guard_view(request: Request) -> Response:
         """The position guard: each position's line under it and ahead of it, and what broke (paperbot/guard.py)."""
@@ -829,8 +843,115 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
         it.read(day, force=True)
         return JSONResponse({"started": True})
 
+    # --- the AI desk tab: timeframe alignment and the LangGraph trade plan (paperbot/desk.py, paperbot/agents/).
+    # A separate tab: it reads the same candles, lines and positions as the others and changes none of them. ---
+
+    desk_held: dict = {}
+
+    def desk_runner():
+        if "runner" not in desk_held:
+            from ..agents.ask import make_ask
+            from ..agents.runner import DeskRunner
+
+            def price_now(sym: str) -> float:
+                return market_for(cfg()).minutes(sym, 1)[0][-1].c
+
+            desk_held["runner"] = DeskRunner(desk_mod.Desk(cfg().log_dir), lambda: make_ask(cfg(), config_path.parent),
+                                             price_now, lambda: datetime.now(cfg().schedule.tz))
+        return desk_held["runner"]
+
+    def desk_snapshot(symbol: str, mode: str, fresh: bool = False, charts: bool = False) -> dict:
+        c = cfg()
+        return desk_runner().desk.snapshot(market_for(c), symbol, mode, datetime.now(c.schedule.tz), c.scan,
+                                           Drawings(c.log_dir / "drawings.json").get(symbol), fresh, charts)
+
+    def desk_args(q) -> tuple[str, str, str]:
+        sym = str(q.get("symbol") or "SPY").strip().upper()
+        mode = str(q.get("mode") or "day")
+        direction = str(q.get("direction") or "either")
+        if not LINE_TICKER.fullmatch(sym):
+            raise ValueError("that isn't a ticker")
+        if mode not in desk_mod.MODES:
+            raise ValueError("mode must be day or swing")
+        if direction not in ("up", "down", "either"):
+            raise ValueError("direction must be up, down or either")
+        return sym, mode, direction
+
+    async def desk_view(request: Request) -> Response:
+        try:
+            sym, mode, _ = desk_args(request.query_params)
+        except ValueError as e:
+            return error(str(e))
+        try:
+            snap = await run_in_threadpool(desk_snapshot, sym, mode, False, request.query_params.get("charts") == "1")
+        except Exception as e:
+            return error(f"couldn't read {sym}: {e}", 502)
+        c = cfg()
+        held = [p["symbol"] for p in desk_mod.positions(c.log_dir)]
+        listed = [s for v in watchlists(c).by_name().values() for s in v]
+        return JSONResponse({"snapshot": snap, "symbols": list(dict.fromkeys([*held, *listed, "SPY", "QQQ"])),
+                             "modes": {k: v["label"] for k, v in desk_mod.MODES.items()}, "runs": desk_runner().list()})
+
+    async def desk_positions(request: Request) -> Response:
+        mode = request.query_params.get("mode") or "day"
+        if mode not in desk_mod.MODES:
+            return error("mode must be day or swing")
+        from .. import desk_watch as dw
+
+        c = cfg()
+        out = []
+        for p in dw.fresh_positions(c.log_dir, datetime.now(c.schedule.tz))[0]:  # not ones from a guard that stopped
+            try:
+                snap = await run_in_threadpool(desk_snapshot, p["symbol"], mode)
+                out.append({**p, "price": snap["price"], "alignment": snap["alignment"][p["direction"]]})
+            except Exception as e:
+                out.append({**p, "error": str(e)})
+        return JSONResponse({"positions": out})
+
+    async def desk_plan(request: Request) -> Response:
+        b = await dt_body(request)
+        try:
+            sym, mode, direction = desk_args(b)
+        except ValueError as e:
+            return error(str(e))
+        try:
+            snap = await run_in_threadpool(desk_snapshot, sym, mode, True)
+        except Exception as e:
+            return error(f"couldn't read {sym}: {e}", 502)
+        return JSONResponse({"id": desk_runner().start(snap, direction)})
+
+    async def desk_runs(request: Request) -> Response:
+        return JSONResponse({"runs": desk_runner().list(), "decisions": desk_runner().desk.decisions(20)})
+
+    async def desk_watch(request: Request) -> Response:
+        """The background watch (paperbot/desk_watch.py): GET its state, alerts and plans; POST {enabled, ai} to switch it."""
+        from .. import desk_watch as dw
+
+        w = dw.Watch(cfg().log_dir)
+        if request.method == "POST":
+            b = await dt_body(request)
+            w.set(**{k: b[k] for k in ("enabled", "ai") if k in b})
+        data = w.load()
+        return JSONResponse({"settings": w.settings(), "checked": data.get("checked"), "positions": data.get("positions") or {},
+                             "ai": data.get("ai") or {}, "log": w.log(30)[::-1], "plans": w.desk.plans()[::-1][:20],
+                             "every_minutes": dw.WATCH_MINUTES, "ai_daily": dw.AI_DAILY})
+
+    async def desk_decide(request: Request) -> Response:
+        b = await dt_body(request)
+        try:
+            got = await run_in_threadpool(desk_runner().decide, str(b.get("id") or ""), str(b.get("choice") or ""))
+        except ValueError as e:
+            return error(str(e))
+        return JSONResponse({"decision": got})
+
     routes = [
         Route("/", index),
+        Route("/api/desk", desk_view),
+        Route("/api/desk/positions", desk_positions),
+        Route("/api/desk/plan", desk_plan, methods=["POST"]),
+        Route("/api/desk/runs", desk_runs),
+        Route("/api/desk/decide", desk_decide, methods=["POST"]),
+        Route("/api/desk/watch", desk_watch, methods=["GET", "POST"]),
         Route("/api/insiders", ins_view),
         Route("/api/insiders/refresh", ins_refresh, methods=["POST"]),
         Route("/api/psychology", psy_view),
@@ -1087,6 +1208,10 @@ def alert_checks(config_path: Path, sleep=time.sleep) -> None:
                                               lambda title, msg, pri: phone.send(title, msg, pri), today_close(now),
                                               lambda sym, label: note_for(c.log_dir, sym, label, now)):
                     print(f"{now:%H:%M:%S} guard: {e['text']}", flush=True)
+            elif state.get("updated") and not (state.get("holdings") or state.get("options")):
+                # the scanner read your account and you hold nothing: the guard's last positions are history now
+                if Guard(c.log_dir).clear(now):
+                    print(f"{now:%H:%M:%S} guard: no positions held; cleared the last ones", flush=True)
             if active and alerting.checking_hours(now, any(a.get("session") == "24h" for a in active)):
                 lists = Watchlists(c.log_dir / "watchlists.json", []).by_name()
                 lines = Drawings(c.log_dir / "drawings.json")
@@ -1227,6 +1352,43 @@ def psychology_checks(config_path: Path, sleep=time.sleep) -> None:
         sleep(60)
 
 
+def desk_checks(config_path: Path, sleep=time.sleep) -> None:
+    """The AI desk's background watch (paperbot/desk_watch.py): every few minutes of regular hours, and soon after the
+    guard fires EXIT or Against you, each position against the bigger charts and the plans you took; phone alerts only
+    on a change. Its own thread: the guard and the AI read don't wait for it."""
+    from .. import desk_watch as dw
+    from ..agents.ask import make_ask
+    from ..agents.watch_graph import ai_check
+    from ..journal import Journal
+    from ..notify import Alerts, build_channel
+
+    phone, done, events_seen = None, None, set()
+    while True:
+        try:
+            c = Config.load(config_path)
+            now = datetime.now(c.schedule.tz)
+            w = dw.Watch(c.log_dir)
+            positions, events = dw.fresh_positions(c.log_dir, now)
+            urgent = [e for e in events if e.get("kind") in dw.EVENT_KINDS and now.timestamp() - e.get("t", 0) <= 300
+                      and f"{e.get('kind')}|{e.get('t')}|{e.get('symbol')}" not in events_seen]
+            due = dw.slot(now) != done or urgent
+            if w.settings()["enabled"] and positions and dw.regular_session(now) and due:
+                done = dw.slot(now)
+                events_seen |= {f"{e.get('kind')}|{e.get('t')}|{e.get('symbol')}" for e in urgent}
+                if phone is None:
+                    journal = Journal(c.log_dir, lambda: datetime.now(c.schedule.tz))
+                    phone = Alerts(build_channel(c.alerts, c.log_dir), c.alerts, journal, lambda: datetime.now(c.schedule.tz))
+                lines = Drawings(c.log_dir / "drawings.json")
+                sent = w.step(market_for(c), positions, events, now, c.scan, lines.get,
+                              lambda title, msg, pri: phone.send(title, msg, pri),
+                              ai_check(make_ask(c, Path(config_path).parent)))
+                for row in sent:
+                    print(f"{now:%H:%M:%S} desk watch: {row['title']}: {row['text']}", flush=True)
+        except Exception as e:  # nothing here may stop the page
+            print(f"desk watch failed: {e!r}", flush=True)
+        sleep(20)
+
+
 def _env_value(path: Path, name: str) -> str:
     """One value from .env as it is now ("" if it isn't there)."""
     try:
@@ -1264,6 +1426,7 @@ def serve(config_path: Path, host: str = "127.0.0.1", port: int = 8765, open_bro
     threading.Thread(target=alert_checks, args=(Path(config_path).resolve(),), daemon=True).start()
     threading.Thread(target=ai_checks, args=(Path(config_path).resolve(),), daemon=True).start()
     threading.Thread(target=psychology_checks, args=(Path(config_path).resolve(),), daemon=True).start()
+    threading.Thread(target=desk_checks, args=(Path(config_path).resolve(),), daemon=True).start()
     url = f"http://127.0.0.1:{port}/"
     print(f"paperbot web: {url}  (this computer only; Ctrl-C to stop)", flush=True)
     if open_browser:

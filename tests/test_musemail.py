@@ -132,3 +132,32 @@ def test_muse_not_set_up_or_no_email_yet(tmp_path):
     r = P.read_all(cfg, tmp_path, P.Store(tmp_path / "logs"), now=NOW, http=_web_http(),
                    muse_imap=FakeIMAP([], password="other"))
     assert r["status"]["muse"]["state"] == "error" and "app password" in r["status"]["muse"]["note"]
+
+
+def test_a_digest_saved_by_the_claude_task_is_read_without_any_mailbox_keys(tmp_path):
+    """The owner's way (2026-12-10): a Claude task with the Gmail connector saves the digest; no password in .env."""
+    cfg = SimpleNamespace(psychology=PsychologyConfig())
+    store = P.Store(tmp_path / "logs")
+    M.save(store.dir, NOW - timedelta(minutes=10), DIGEST)
+    r = P.read_all(cfg, tmp_path, store, now=NOW, http=_web_http())
+    assert r["status"]["muse"]["state"] == "ok" and r["muse"]["posts"] == 4 and r["tallies"]["wsb"]["items"] == 2
+    assert "Thu 19:50 ET" in r["status"]["muse"]["note"]
+    later = NOW + timedelta(hours=14)  # the next read, with no new digest: the old one isn't counted again
+    r = P.read_all(cfg, tmp_path, store, now=later, http=_web_http())
+    assert r["status"]["muse"]["state"] == "none" and "muse" not in r["tallies"]
+
+
+def test_the_save_command_takes_the_emails_date_header(tmp_path, monkeypatch, capsys):
+    body = tmp_path / "body.txt"
+    body.write_text(DIGEST)
+    monkeypatch.setattr(M, "__file__", str(tmp_path / "paperbot" / "musemail.py"))
+    assert M.main(["save", "--at", "Wed, 10 Dec 2026 19:45:02 -0600", "--file", str(body)]) == 0
+    assert "4 posts" in capsys.readouterr().out
+    got = M.saved(tmp_path / "logs" / "psychology", NOW + timedelta(hours=1))
+    assert got["at"] == datetime(2026, 12, 11, 1, 45, 2, tzinfo=timezone.utc) and "crash tomorrow" in got["body"]
+    try:
+        M.save(tmp_path, datetime(2026, 12, 10, 19, 45), DIGEST)  # no timezone: refused
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a time without its timezone must be refused")

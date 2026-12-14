@@ -67,7 +67,7 @@ the order-flow panel underneath: every candle's delta (bars) and the session's c
 - **Any LLM, with automatic fallback.** Claude, Grok, Groq, Gemini or OpenRouter. When one model
   hits its rate limit or daily token budget, the next one answers.
 - **Built to be trusted.** Kill switches, a daily loss limit, runaway-order protection, a journal
-  of every decision, order and fill, and 555 tests that run against a fake broker and scripted AI
+  of every decision, order and fill, and 695 tests that run against a fake broker and scripted AI
   replies.
 
 **Tech:** Python 3.13 · LangGraph · Anthropic and OpenAI-compatible APIs · Alpaca API ·
@@ -130,7 +130,9 @@ cp .env.example .env        # add Alpaca paper keys, one AI provider key, NTFY_T
 
 Pick the AI with `llm.provider` in `config.yaml` (see [Choosing the AI](#choosing-the-ai)).
 
-1. Install the **ntfy** app on your phone and subscribe to the topic you put in `NTFY_TOPIC`.
+1. (This setup uses Telegram since 2026-12-14: ntfy.sh's free tier stops at about 250 messages a day. For Telegram, put
+   `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env` and set `alerts.provider: telegram`; see docs/kb/07.)
+   Install the **ntfy** app on your phone and subscribe to the topic you put in `NTFY_TOPIC`.
    Topics on ntfy.sh are public, so use a long random name (`openssl rand -hex 16`).
 2. Send a test alert: `.venv/bin/python -m paperbot test-alert`
 3. Run the pre-open checklist: `.venv/bin/python -m paperbot preflight`
@@ -553,6 +555,18 @@ A local page at http://127.0.0.1:8765/ for everything the command line does:
   bar replay and up to 16 charts at once, plus watchlists (below).
 - **Alerts**: price, indicator and multi-condition alerts on a symbol or a whole watchlist (below).
 - **Signals**: any day's signals from the journal, searchable, with counts per signal.
+- **AI desk**: a separate tab for more AI help, leaving the others as they are. Pick a symbol and a mode (0DTE day
+  trade, or swing up to one week) and it shows, from closed candles, whether the 1-week, 1-day, 4-hour and 1-hour
+  charts are with or against an up (call) or down (put) trade: each chart's structure, EMAs, smart money, QQE and
+  levels, the levels in the way, and your positions against them. **Ask AI for a plan** runs a LangGraph graph: code
+  lists candidate plans (entry, stop and target on real levels, reward:risk 1.5 or more), the AI picks one and the
+  facts for and against it, code checks every part and sends a failed answer back (three answers at most), and the
+  card waits for your **Took it** or **Pass**. Everything shown is the code's own text and prices; nothing places an
+  order.
+  A **background watch** keeps running with the tab closed: every 5 minutes of regular hours it checks your positions
+  against the bigger charts and follows the plans you took, and alerts your phone only when something changes (the
+  charts turn against you, a stop is closed through, a target reached). On a guard EXIT or Against you it asks the AI
+  for a verdict (intact, at risk, broken) that code checks, at most 15 times a day.
 - **Patterns**: every pattern by group (classic, candlestick, Fibonacci), each set to alert, log only or off.
 - **Settings**: every scanner setting with its description and its config.yaml value. Changes go to
   `logs/settings.json` over config.yaml, which stays as you wrote it, and a running scan applies them within

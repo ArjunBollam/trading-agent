@@ -1947,8 +1947,13 @@ function ctgCard() {
   const now = Date.now() / 1000;
   const recent = (g.events || []).find((e) => CTG_LOOK[e.kind] && e.kind !== "hold" && now - e.t < 900);
   const lastHold = (g.events || []).find((e) => e.kind === "hold");
+  // the guard checks every 15 s while you hold something: a snapshot older than 10 minutes isn't the account now
+  const upd = g.updated ? Date.parse(g.updated) / 1000 : null;
+  const stale = upd != null && now - upd > 600;
+  const today = upd != null && etDate(upd) === etDate(now);
   el.innerHTML = `<div class="ct-guard-head"><b>Your positions</b>` +
-      (g.updated ? `<span class="muted">${mine.every((p) => p.error != null) ? "tried" : "checked"} ${esc(etTime(new Date(g.updated)))} ET</span>` : "") + `</div>` +
+      (g.updated ? `<span class="muted">${mine.every((p) => p.error != null) ? "tried" : "checked"} ${esc(when(upd))} ET</span>` : "") + `</div>` +
+      (stale ? `<div class="err-text">Last checked ${esc(when(upd))} ET: the guard isn't checking now (market closed, or the scanner can't read the account), so these may be sold or expired.</div>` : "") +
     mine.map((p) => {
       // a pass that couldn't get candles has no line status to show: say so (an empty message is still a failure)
       if (p.error != null) return `<div class="ct-gpos" data-sym="${esc(p.symbol)}"><b>${esc(p.position)}</b><div class="err-text">${
@@ -1961,11 +1966,12 @@ function ctgCard() {
         (p.against ? `<div>${p.bullish === false ? "Ceiling" : "Floor"}: ${ctgLine(p.against)}</div>`
           : `<div>No line ${p.bullish === false ? "over" : "under"} the trade</div>`) +
         (p.ahead ? `<div>Target: ${ctgLine(p.ahead)}</div>` : "") +
-        (p.expires_today ? `<div><b>Expires today</b>${p.close ? `: market closes ${esc(p.close)} ET` : ""}</div>` : "") +
+        (p.expires_today ? (today ? `<div><b>Expires today</b>${p.close ? `: market closes ${esc(p.close)} ET` : ""}</div>`
+          : `<div><b>Expired</b> (it expired ${esc(etDate(upd))})</div>`) : "") +
         ctgClaude(p) + `</div>`;
     }).join("") + ctgClaudeSymbols(mine) +
     (recent ? `<div class="ct-guard-msg ${CTG_LOOK[recent.kind].cls}"><b>${esc(CTG_LOOK[recent.kind].name)}</b>: ${esc(recent.text)}</div>` : "") +
-    (lastHold ? `<div class="muted" title="${esc(lastHold.text)}">Last HOLD check-in ${esc(etTime(new Date(lastHold.at)))} ET (hover to read it); one every 15 minutes, to your phone too</div>` : "");
+    (lastHold ? `<div class="muted" title="${esc(lastHold.text)}">Last HOLD check-in ${esc(when(Date.parse(lastHold.at) / 1000))} ET (hover to read it); one every 15 minutes, to your phone too</div>` : "");
 }
 
 // the AI's read on a position (paperbot/coach.py; Groq's free tier or Claude): favors / against / mixed, the headline,
@@ -1977,7 +1983,7 @@ function ctgClaude(p) {
   if (!mine) return "";
   const look = CTC_LEAN[mine.lean] || [mine.lean, ""];
   return `<div class="ct-ai ${look[1]}"><div><span class="ct-ai-tag ${look[1]}">${esc(read.by || "Claude")}: ${esc(look[0])}</span> ` +
-    `<span class="muted">${esc(mine.confidence)} confidence · ${esc(etTime(new Date(read.at)))} ET · ` +
+    `<span class="muted">${esc(mine.confidence)} confidence · ${esc(when(Date.parse(read.at) / 1000))} ET · ` +
     `${esc(String(read.model || "").replace(/^.*\//, ""))}</span></div>` +
     `<div class="ct-ai-head">${esc(mine.headline)}</div>` +
     `<ul>${mine.points.map((x) => `<li class="${x.side}">${x.side === "for" ? "✓" : "✗"} ${esc(x.text)}` +
@@ -1992,14 +1998,14 @@ function ctgClaudeSymbols(mine) {
   for (const sym of [...new Set(mine.map((p) => p.symbol))]) {
     const read = c.symbols?.[sym];
     if (!read) continue;
-    const when = read.at ? ` <span class="muted">(AI read ${esc(etTime(new Date(read.at)))} ET)</span>` : ""; // reads can be hours old
-    if (read.patterns?.length) out += `<div class="ct-ai-more"><b>${esc(sym)} patterns</b>${when}: ` + read.patterns.map((x) =>
+    const at = read.at ? ` <span class="muted">(AI read ${esc(when(Date.parse(read.at) / 1000))} ET)</span>` : ""; // reads can be hours or days old
+    if (read.patterns?.length) out += `<div class="ct-ai-more"><b>${esc(sym)} patterns</b>${at}: ` + read.patterns.map((x) =>
       `${esc(x.name)} <span class="muted">${esc(x.from)}–${esc(x.to)}</span>: ${esc(x.meaning)}`).join("; ") + `</div>`;
     // the AI names the price and what it is; where price is against it comes from the guard's last close, not the AI.
     // Older reads carried the AI's own words on what crossing it meant instead: not shown, they could contradict the trade.
     const last = mine.find((p) => p.symbol === sym && p.price != null)?.price;
     const named = (read.watch || []).filter((x) => x.what);
-    if (named.length) out += `<div class="ct-ai-more"><b>${esc(sym)} watch</b>${when}: ` + named.map((x) =>
+    if (named.length) out += `<div class="ct-ai-more"><b>${esc(sym)} watch</b>${at}: ` + named.map((x) =>
       `<b>${num(x.price)}</b> ${esc(x.what)}` + (last == null ? ""
         : ` <span class="muted">(price ${last === x.price ? "at it" : `${num(Math.abs(last - x.price))} ${last > x.price ? "above" : "below"}`})</span>`)).join("; ") + `</div>`;
   }
@@ -2019,8 +2025,13 @@ async function ctgPoll() {
   try { g = await api("/api/guard"); } catch { return; }
   try {
     const c = await api("/api/coach");
+    const held = new Set((g.positions || []).map((p) => p.symbol));
     for (const [sym, read] of Object.entries(c.symbols || {})) { // a lean that changed: say so on the page too
+      if (!held.has(sym) || read.at === CT.coach?.symbols?.[sym]?.at) continue; // only a new read of a symbol you hold
+      const seen = new Set();
       for (const p of read.positions || []) {
+        if (seen.has(p.position)) continue; // one lean per position (an old read could carry the same one twice)
+        seen.add(p.position);
         const was = CT.coach?.symbols?.[sym]?.positions?.find((x) => x.position === p.position);
         if (was && was.lean !== p.lean) toast(`${read.by || "Claude"}: ${sym} ${p.lean} for ${p.position}: ${p.headline}`, p.lean === "against");
       }

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Protocol
@@ -89,12 +90,26 @@ class TelegramChannel:
         self.state = _State(state_path)
         self.http = http or httpx.Client(timeout=10)
 
+    RETRIES = 2  # Telegram takes about 1 message a second in one chat; a burst gets 429 with retry_after seconds
+    MAX_WAIT = 5.0  # longer waits would hold up the thread that sent it (the guard, the scanner): fail instead
+
     def send(self, title: str, message: str, priority: str, tags: list[str]) -> None:
-        self.http.post(f"{self.base}/sendMessage", json={
-            "chat_id": self.chat_id,
-            "text": f"{title}\n{message}",
-            "disable_notification": priority in ("min", "low"),
-        }).raise_for_status()
+        body = {"chat_id": self.chat_id, "text": f"{title}\n{message}"[:4096],  # Telegram's longest message
+                "disable_notification": priority in ("min", "low")}
+        for attempt in range(self.RETRIES + 1):
+            r = self.http.post(f"{self.base}/sendMessage", json=body)
+            if r.status_code != 429 or attempt == self.RETRIES:
+                break
+            try:
+                wait = float(r.json().get("parameters", {}).get("retry_after", 1))
+            except ValueError:
+                wait = 1.0
+            if wait > self.MAX_WAIT:
+                break
+            self.sleep(wait)
+        r.raise_for_status()
+
+    sleep = staticmethod(time.sleep)
 
     def poll_commands(self) -> list[str]:
         last = self.state.get()

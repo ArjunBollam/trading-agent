@@ -120,7 +120,7 @@ llm:
     #   model: openai/gpt-oss-120b:free
 
 alerts:
-  provider: ntfy                  # ntfy | telegram | console
+  provider: telegram              # ntfy | telegram | console (telegram since 2026-12-14: ntfy.sh capped at ~250 a day)
   ntfy_server: https://ntfy.sh
   notify_rejections: false        # rejected proposals are logged; set true to also push them
   dedupe_seconds: 600             # identical alerts within this window are sent once
@@ -212,3 +212,8 @@ strategy: |
   Take a position only when there is a clear, current reason: a strong intraday trend in the
   underlying, a fresh news catalyst, or a sharp move away from the prior close. One idea per
   underlying at a time. No reason, no trade.
+
+# Market psychology reads at 8:15 AM and 8:15 PM Central (2026-12-10): Muse emails its digest at 7:45 and a Claude
+# task with the Gmail connector saves it at 7:50 (that task can start up to 15 minutes late).
+psychology:
+  at: ["08:15", "20:15"]

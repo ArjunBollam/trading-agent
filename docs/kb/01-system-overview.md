@@ -53,6 +53,7 @@ Threads inside the web service (`serve()` in `paperbot/web/server.py`):
 | `morning_reports` | 30 s | Makes the day's morning report at 10:00 America/Chicago (until 15:00 Chicago if the page was off) |
 | `alert_checks` | 15 s | Page alerts (4:00-20:00 weekdays, overnight for 24h alerts); once a minute the 1-minute line keeper; the position guard every pass while positions are held (Sun 20:00-Fri 20:00); once a minute 9:31-16:02 the Trend line sim's live paper step |
 | `ai_checks` | 15 s | The AI read on held positions (`coach.py`): a read per held symbol every 10 min of regular hours, within 90 s after a guard event |
+| `desk_checks` | 20 s | The AI desk's background watch (`desk_watch.py`): every 5 min of regular hours and after a guard EXIT / Against you, your positions against the 1W/1D/4h/1h charts and the plans you took; phone alerts only on changes; an AI check (checked by code) at most 15 a day |
 
 ## How data flows
 
@@ -103,6 +104,9 @@ Web and charts:
   chart types. `studies.py` 41 indicators. `formula.py` formula charts.
 - `trendlines.py` drawn lines, auto lines, break/retest tracking, the market clock. `linekeeper.py` auto 1-minute lines.
 - `guard.py` the position guard. `coach.py` the AI read. `alerts.py` page alerts. `watchlists.py`.
+- `htf.py` timeframe facts, levels, verdicts and "against your trade" for the AI desk tab; `desk.py` its snapshot,
+  positions and logs; `desk_watch.py` its background watch; `agents/` its LangGraph graphs (`plan_graph.py` trade plan,
+  `watch_graph.py` position check), runner and AI call (`ask.py`).
 - `tlsim.py` the trend line strategy simulator.
 - `daytrader.py` the Day trader tab's backend: runs the day-trader-skill scripts in `.claude/skills/`. `daytrader_schema.py`
   reads a script's commands and options (run in its own process).
@@ -111,4 +115,4 @@ Web and charts:
   (with API keys), Muse's emailed digest (`musemail.py`) and pasted text twice a day, counts them, and has Claude
   summarise the crowd.
 
-Tests: `tests/` (637 tests) use a fake broker, scripted AI replies and recorded candles; no network.
+Tests: `tests/` (695 tests) use a fake broker, scripted AI replies and recorded candles; no network.
