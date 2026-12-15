@@ -137,6 +137,9 @@ def _openai(client: Any, provider: str, model: str, effort: str, system: str, sc
         t = str(e.message).lower()
         if "per day" in t or "(tpd)" in t or "(rpd)" in t or "daily" in t:
             raise CoachError(f"{who}: today's free allowance is used up.", 0, spent=model) from None
+        if "credit" in t or "quota" in t or "billing" in t:  # OpenAI's "You have no credits remaining" is a 429 too
+            raise CoachError(f"{who}: no API credit left on the account (add credit in its billing settings).", 0,
+                             spent=model) from None
         raise CoachError(f"{who} is busy (rate limit); try again in a minute.", 60) from None
     except openai.APIStatusError as e:
         raise CoachError(f"{who} API error {e.status_code}: {e.message}", 120) from None

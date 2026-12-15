@@ -697,6 +697,7 @@ function deskAuditRender() {
     </div>
     <div class="small muted">${st.running ? `<span class="psy-spin"></span> ${esc(st.progress || "checking")}` : last}
       · today ${d.use.calls} of ${d.limits.calls} AI answers, ${Number(d.use.tokens).toLocaleString()} of ${Number(d.limits.tokens).toLocaleString()} tokens</div>
+    ${Object.keys(st.passed || {}).length ? `<div class="small warn-text">Passed over on the last answer: ${Object.entries(st.passed).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</div>` : ""}
     <div class="aud-bars">${bars}</div>
     <div class="seg aud-filter" role="group" aria-label="Show">${seg}</div>
     ${list ? `<ul class="aud-list">${list}</ul>` : `<p class="small muted">${rows.length ? "None of these." : `Nothing checked for ${esc(DESK.symbol)} today yet. Press Check ${esc(DESK.symbol)} now.`}</p>`}

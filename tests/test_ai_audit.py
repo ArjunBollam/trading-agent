@@ -125,3 +125,57 @@ def test_a_failed_test_gets_a_second_look_and_a_missing_answer_is_asked_again(tm
     rows = {r["id"]: r for r in aa.Audit(tmp_path).results(date(2026, 12, 14))}
     assert rows["a"]["verdict"] == "valid" and "below" in rows["a"]["review"]
     assert rows["b"]["verdict"] == "valid" and done["checked"] == 2 and asked.count(aa.REVIEW) == 1
+
+
+def test_openai_first_then_groq_then_gemini_each_until_used_up(tmp_path, monkeypatch):
+    from paperbot.agents import ask as ask_mod
+    from paperbot.coach import CoachError
+
+    for k in ("OPENAI_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENAI_MODEL", "GEMINI_MODEL"):
+        monkeypatch.delenv(k, raising=False)
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-test\nGROQ_API_KEY=gsk-test\nGEMINI_API_KEY=g-test\n")
+    tried = []
+
+    def fake(client, provider, model, effort, system, schema, text):
+        tried.append((provider, model))
+        if provider != "gemini":
+            raise CoachError(f"{provider} {model}: today's free allowance is used up.", 0, spent=model)
+        return SimpleNamespace(data={"checks": []}, model=model, provider=provider, tokens=1)
+
+    monkeypatch.setattr(ask_mod, "_openai", fake)
+    got = aa.make_ask(tmp_path)("s", {}, "t")
+    assert [p for p, _ in tried] == ["openai"] * len(aa.OPENAI_MODELS) + ["groq"] * len(aa.GROQ_MODELS) + ["gemini"]
+    assert got.provider == "gemini"
+    tried.clear()
+
+    def broken(client, provider, model, effort, system, schema, text):
+        tried.append(provider)
+        raise CoachError("openai unreachable (network)", 60)
+
+    monkeypatch.setattr(ask_mod, "_openai", broken)
+    try:
+        aa.make_ask(tmp_path)("s", {}, "t")
+    except CoachError:
+        pass
+    assert tried == ["openai"]  # a network fault is reported, not hidden by the next provider
+
+
+def test_an_openai_account_with_no_credit_is_passed_over_and_said_so():
+    import httpx
+    import openai
+
+    from paperbot.agents.ask import _openai
+    from paperbot.coach import CoachError
+
+    def handler(request):
+        return httpx.Response(429, json={"error": {"message": "You have no credits remaining. Add credits to continue using the API.",
+                                                   "code": "credit_balance_exhausted"}})
+
+    client = openai.OpenAI(api_key="sk-test", base_url="https://api.test/v1", max_retries=0,
+                           http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    try:
+        _openai(client, "openai", "gpt-4.1-mini", "low", "s", {"type": "object"}, "t")
+    except CoachError as e:
+        assert e.spent == "gpt-4.1-mini" and "no API credit" in str(e)
+    else:
+        raise AssertionError("no error")

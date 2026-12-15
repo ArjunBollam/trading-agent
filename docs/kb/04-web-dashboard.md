@@ -256,10 +256,16 @@ code's arithmetic: valid (all hold), invalid, unsure (the AI says the numbers ca
 a number not in the evidence, or a verdict with no tests), "no answer" (asked again once in the same run). Failed
 labels get a **second look** (`REVIEW`): code shows the AI each failing test with its numbers and it keeps or fixes
 it; the row notes the change. When the AI's own verdict and its tests disagree the row says so ("AI contradicted
-itself" filter). Why tests: on 12-14 gpt-oss-20b answered "733.00 >= 749.60" and "701.80 > 702.06". **AI**: free only,
-Gemini first if `GEMINI_API_KEY` (model `GEMINI_MODEL`, default gemini-2.5-flash), then Groq qwen/qwen3.8-27b, then
-openai/gpt-oss-20b (not the paper bot's first model); 12 labels an answer, 20 s apart; at most 60 answers and 200,000
-tokens a day (`DAILY_CALLS`, `DAILY_TOKENS`); each label once a day (`use.seen`). **When**: every 5 minutes 9:31-16:05
+itself" filter). Why tests: on 12-14 gpt-oss-20b answered "733.00 >= 749.60" and "701.80 > 702.06". **AI**, in the owner's order (12-14 evening): **OpenAI first** (`OPENAI_API_KEY`, added 12-14; gpt-5.4-mini then gpt-4.1-mini, both on the account's model
+list; `OPENAI_MODEL` overrides; the account had no API credit on 12-14 (429 `credit_balance_exhausted`, now reported as
+"no API credit left" and passed over, shown on the tab as "Passed over on the last answer"); billed per token on the owner's OpenAI
+account, a ChatGPT subscription doesn't cover the API), **then Groq** (qwen/qwen3.8-27b, openai/gpt-oss-20b), **then
+Gemini last** (gemini-3.8-flash, then gemini-flash-latest; `GEMINI_MODEL` overrides; gemini-2.5-flash is retired, 404).
+Each moves on to the next when it is used up, busy (429), retired (404) or refuses its key; a provider without its
+key is skipped; other errors (network, a bad answer) are reported. On 12-14 Gemini 3.8 Flash wrote complete,
+right-way-round tests for all 12 sample labels where Qwen reversed some; the owner still put it last. 12 labels an
+answer, 20 s apart; at most 60 answers and 200,000 tokens a day (`DAILY_CALLS`, `DAILY_TOKENS`), which also bounds the
+OpenAI bill; each label once a day (`use.seen`). **When**: every 5 minutes 9:31-16:05
 on the switched-on symbols (default SPY) and the ones you hold, bigger intervals first, newest first; **Check now** for
 the tab's symbol. Files: `logs/desk/ai_audit.json` (switches, today's use), `logs/desk/ai_audit/<day>.jsonl` (results).
 **First run (12-14 evening, SPY 1D/4h/1h/5m, 52 labels, ~28K tokens)**: it found real wording faults (1D Nov 5 "Bearish

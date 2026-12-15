@@ -114,6 +114,12 @@ the early work; `git log` has every commit message.
   trend lines on 1m-1D checked by a free AI (Gemini if keyed, Groq qwen/gpt-oss-20b); the AI writes the tests a label
   needs and code works them out; a second look at failures; background every 5 min and Check now. `qqe.qqe_lines`
   (QQE's numbers, signals unchanged). Also an explainer page on breaker blocks (artifact) for the owner. 709 tests.
+- **2026-12-14** AI signal check: Gemini 3.8 Flash first now that the owner added GEMINI_API_KEY (gemini-2.5-flash was
+  retired, 404); a retired model moves on to the next.
+- **2026-12-14** AI signal check order, at the owner's request: OpenAI (ChatGPT, OPENAI_API_KEY, paid per token)
+  first, then Groq, then Gemini last, each until used up (429/daily), retired (404) or its key refused. 710 tests.
+- **2026-12-14** OpenAI key added: models gpt-5.4-mini, gpt-4.1-mini (gpt-5-mini isn't offered); the account has no API
+  credit, so OpenAI is passed over with "no API credit left" (`agents/ask._openai`, also for the AI desk) and Groq answers. 711 tests.
 
 ## Questions answered along the way (no code change)
 

@@ -13,8 +13,9 @@ the evidence, and the verdict is code's. Why: the free models slip on arithmetic
 and 701.80 > 702.06). A test naming a number that isn't in the evidence makes the answer "AI misread"; when the AI's
 own verdict and its tests disagree, the row says so. The AI's reason (the rule it used) is shown as its own words.
 
-Free AI only: Groq's free models on GROQ_API_KEY, and Gemini first if GEMINI_API_KEY is in .env. At most DAILY_CALLS
-answers and DAILY_TOKENS tokens a day, so the paper bot's and the AI read's free allowance is left. Information only.
+AI, in the owner's order: OpenAI (ChatGPT, OPENAI_API_KEY, billed per token), then Groq's free models (GROQ_API_KEY),
+then Gemini last (GEMINI_API_KEY), each until it is used up. At most DAILY_CALLS answers and DAILY_TOKENS tokens a day,
+so the paper bot's and the AI read's free allowance is left and OpenAI's bill is bounded. Information only.
 """
 
 from __future__ import annotations
@@ -47,7 +48,13 @@ EVERY_MINUTES = 5
 # often (marubozu, belt hold, BOS); gpt-oss-20b called everything "unsure" until the sizes were printed
 GROQ_MODELS = ("qwen/qwen3.8-27b", "openai/gpt-oss-20b")
 ORDER = {"1D": 0, "4h": 1, "1h": 2, "5m": 3, "1m": 4}  # bigger charts first: fewer labels, and they last longer
-GEMINI_MODEL = "gemini-2.5-flash"
+# 12-14: gemini-3.8-flash wrote complete, right-way-round tests for all 12 sample labels (Qwen reversed some);
+# gemini-2.5-flash answered 404 (retired). The alias is the fallback if 3.8 is retired too
+GEMINI_MODELS = ("gemini-3.8-flash", "gemini-flash-latest")
+OPENAI_URL = "https://api.openai.com/v1"
+# both on the owner's OpenAI model list on 12-14 (gpt-5-mini isn't); a name OpenAI drops (404) moves on to the next.
+# OPENAI_MODEL in .env overrides. Not yet tried on labels: the account had no API credit ("credit_balance_exhausted")
+OPENAI_MODELS = ("gpt-5.4-mini", "gpt-4.1-mini")
 CENT = 0.011
 SESSIONS = {"1m": 2, "5m": 3, "1h": 15, "4h": 40, "1D": 1}  # how much each chart loads (1D: years)
 KEEPER = re.compile(r"^auto\d+[mh]-([du])")
@@ -481,7 +488,10 @@ class Audit:
 
 
 def make_ask(root: Path):
-    """Free models only: Gemini first when GEMINI_API_KEY is set, then Groq's free models (not the paper bot's first one)."""
+    """The owner's order (2026-12-14): OpenAI (ChatGPT) first, then Groq's free models, then Gemini last, each moving on
+    to the next once it is used up, busy, retired or refuses its key. A provider without its key in .env is skipped.
+    OpenAI's API is billed per token on the owner's OpenAI account (a ChatGPT subscription doesn't cover it); the
+    DAILY_TOKENS cap bounds it."""
     import openai
 
     from .agents.ask import _openai, _value
@@ -490,27 +500,36 @@ def make_ask(root: Path):
     from .llm import OPENAI_COMPATIBLE
 
     load_dotenv(Path(root) / ".env")
+    env = lambda name: _value(Path(root) / ".env", name) or os.environ.get(name, "")  # noqa: E731
     chain = []
-    for provider, models in (("gemini", (os.environ.get("GEMINI_MODEL") or GEMINI_MODEL,)), ("groq", GROQ_MODELS)):
-        info = OPENAI_COMPATIBLE[provider]
-        key = _value(Path(root) / ".env", info.key_env) or os.environ.get(info.key_env, "")
+    gemini = (env("GEMINI_MODEL"),) if env("GEMINI_MODEL") else GEMINI_MODELS
+    chatgpt = (env("OPENAI_MODEL"),) if env("OPENAI_MODEL") else OPENAI_MODELS
+    for provider, base, key_env, models in (("openai", OPENAI_URL, "OPENAI_API_KEY", chatgpt),
+                                            ("groq", OPENAI_COMPATIBLE["groq"].base_url, OPENAI_COMPATIBLE["groq"].key_env, GROQ_MODELS),
+                                            ("gemini", OPENAI_COMPATIBLE["gemini"].base_url, OPENAI_COMPATIBLE["gemini"].key_env, gemini)):
+        key = env(key_env)
         if key:
-            client = openai.OpenAI(base_url=info.base_url, api_key=key, timeout=120.0, max_retries=1)
+            client = openai.OpenAI(base_url=base, api_key=key, timeout=120.0, max_retries=1)
             chain += [(provider, client, m) for m in models]
 
     def ask(system: str, schema: dict, text: str):
         if not chain:
-            raise CoachError("Add a free AI key to .env for the AI check: GROQ_API_KEY (console.groq.com) or GEMINI_API_KEY "
-                             "(aistudio.google.com).", 600)
+            raise CoachError("Add an AI key to .env for the AI check: OPENAI_API_KEY, GROQ_API_KEY (console.groq.com) or "
+                             "GEMINI_API_KEY (aistudio.google.com).", 600)
         last = None
+        passed = STATE.setdefault("passed", {})
         for provider, client, model in chain:
             try:
-                return _openai(client, provider, model, "low", system, schema, text)
+                got = _openai(client, provider, model, "low", system, schema, text)
+                passed.pop(provider, None)
+                return got
             except CoachError as e:
                 last = e
-                if not e.spent and "busy" not in str(e):  # a used-up or busy model moves on to the next
-                    raise
-        raise last or CoachError("No free AI model left to ask today.", 1800)
+                t = str(e)
+                passed[provider] = t[:160]
+                if not (e.spent or "busy" in t or "error 404" in t or "refused the API key" in t or "error 429" in t):
+                    raise  # anything else (a bad answer, the network) is reported, not hidden by the next model
+        raise last or CoachError("No AI model left to ask today.", 1800)
 
     return ask
 
