@@ -4,7 +4,7 @@ What this project is, how every part works and why it was built that way, from t
 the latest. Written so a question about the project can be answered from here without reading the code. The code
 is the final word: when a file here and the code disagree, the code is right and this file needs fixing.
 
-Last brought up to date: 2026-12-14, after the AI desk charts and the switch to Telegram alerts (committed and pushed to main). 697 tests.
+Last brought up to date: 2026-12-14, after the AI desk's Live charts (committed and pushed to main). 698 tests.
 
 ## Files
 

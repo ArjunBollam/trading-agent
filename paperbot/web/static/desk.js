@@ -20,6 +20,7 @@ const deskBadge = (cls) => DESK_BADGE[cls] || cls;
 
 function deskStart() {
   deskWire();
+  deskLive();
   deskLoad();
   deskPositions();
   deskRuns();
@@ -56,6 +57,7 @@ function deskWire() {
   $("#desk-symbol").addEventListener("change", (e) => {
     DESK.symbol = e.target.value;
     localStorage.setItem("desk-symbol", DESK.symbol);
+    deskLiveFollow();
     deskLoad();
     deskRuns();
   });
@@ -283,10 +285,8 @@ function deskChart(box, f, data, s) {
   return { chart, candles, trade: s.trade_frames.includes(f.tf), plan: [] };
 }
 
-function deskChartPlans() {
-  // the plan you took (still followed) on this symbol and mode, else the plan card shown; on the trade charts only
-  const s = DESK.data?.snapshot;
-  if (!s) return;
+function deskPlanLines(s) {
+  // the plan you took today on this symbol and mode (still followed, or how it ended), else the plan card shown
   const today = new Date().toLocaleDateString("en-US", { timeZone: ET });
   const took = (DESK.watchData?.plans || []).find((p) => p.symbol === s.symbol && p.mode === s.mode
     && (!p.done || new Date(p.took * 1000).toLocaleDateString("en-US", { timeZone: ET }) === today));
@@ -297,12 +297,20 @@ function deskChartPlans() {
       ["your plan target" + (took.done === "target" ? ended : ""), took.target, DESK_C.target]]
     : run ? [["AI plan entry", run.card.entry?.price, DESK_C.entry], ["AI plan stop", run.card.stop?.price, DESK_C.stop],
       ["AI plan target", run.card.target?.price, DESK_C.target]] : [];
+  return lines.filter(([, price]) => price != null);
+}
+
+function deskChartPlans() {
+  // on the timeframe charts: the trade charts only
+  const s = DESK.data?.snapshot;
+  if (!s) return;
+  const lines = deskPlanLines(s);
+  deskLiveLines();
   for (const c of Object.values(DESK.charts)) {
     for (const pl of c.plan) { try { c.candles.removePriceLine(pl); } catch { /* gone */ } }
     c.plan = [];
     if (!c.trade) continue;
     for (const [title, price, color] of lines) {
-      if (price == null) continue;
       c.plan.push(c.candles.createPriceLine({ price, color, lineWidth: 2, lineStyle: 0, axisLabelVisible: true, title }));
     }
   }
@@ -467,5 +475,152 @@ async function deskWatch() {
   if (activeTab() === "desk") DESK.watchTimer = setTimeout(deskWatch, 30000);
 }
 
+
+// ---- Live charts: the Charts tab itself, in a frame (/desk-charts) at the top of this tab ----
+// Everything the Charts tab has (intervals, chart types, indicators, signals, lines and drawing, positions, replay, the
+// watchlist and symbol lookup) updating live as it does there, next to the plan card and the background watch. The frame
+// keeps its own saved layout (server.py DESK_EMBED), so the Charts tab stays as you left it; it is unloaded while you
+// are on another tab, so the two never both refresh at once. On its charts of this tab's symbol it adds the plan's
+// entry, stop and target and, if you switch them on, this tab's levels by ID.
+
+const DESK_LIVE = {
+  wired: false, timer: null, follow: null, keys: new WeakMap(),
+  open: localStorage.getItem("desk-live-open") !== "0",
+  height: Math.max(320, Number(localStorage.getItem("desk-live-h")) || 640),
+  opt: { follow: localStorage.getItem("desk-live-follow") !== "0", plan: localStorage.getItem("desk-live-plan") !== "0",
+    levels: localStorage.getItem("desk-live-levels") === "1" },
+};
+const DESK_LIVE_SKIP = new Set(["ema20", "ema50", "vwap", "line"]); // not flat, or drawn by the Charts tab itself
+
+function deskLive() {
+  const el = $("#desk-live");
+  if (!el) return;
+  if (!DESK_LIVE.wired) {
+    DESK_LIVE.wired = true;
+    const box = (k, label, title) => `<label class="small" title="${title}"><input type="checkbox" data-live="${k}"${DESK_LIVE.opt[k] ? " checked" : ""}> ${label}</label>`;
+    el.innerHTML = `<div class="panel desk-live">
+      <div class="panel-head"><h3>Live charts</h3>
+        <span class="small muted">The Charts tab itself, updating live: every interval, chart type, indicator, signal, line, position mark and
+          the symbol lookup. Its layout here is its own, so the Charts tab stays as you left it.</span></div>
+      <div class="desk-live-bar">
+        ${box("follow", "Follow this tab's symbol", "When you pick a symbol above, the selected chart switches to it")}
+        ${box("plan", "Plan lines", "Your plan's entry, stop and target (the one you took today, else the AI's card) on charts of this symbol")}
+        ${box("levels", "AI desk levels", "This tab's levels (swing highs and lows, prior day and week high, low and close, high and low of day) by ID on charts of this symbol")}
+        <span class="small faint" id="desk-live-note"></span>
+        <button type="button" class="small" id="desk-live-toggle">${DESK_LIVE.open ? "Hide" : "Show"}</button>
+      </div>
+      <div class="desk-live-box" id="desk-live-box" style="height:${DESK_LIVE.height}px"${DESK_LIVE.open ? "" : " hidden"}>
+        <iframe id="desk-live-frame" title="Live charts" src="about:blank"></iframe></div>
+      <div class="small faint">Drag the bottom edge to make it taller or shorter. Lines you draw here are the same lines as on the Charts tab.</div></div>`;
+    $("#desk-live-toggle").addEventListener("click", () => {
+      DESK_LIVE.open = !DESK_LIVE.open;
+      localStorage.setItem("desk-live-open", DESK_LIVE.open ? "1" : "0");
+      $("#desk-live-box").hidden = !DESK_LIVE.open;
+      $("#desk-live-toggle").textContent = DESK_LIVE.open ? "Hide" : "Show";
+      deskLiveLoad();
+    });
+    el.addEventListener("change", (e) => {
+      const k = e.target.dataset.live;
+      if (!k) return;
+      DESK_LIVE.opt[k] = e.target.checked;
+      localStorage.setItem(`desk-live-${k}`, e.target.checked ? "1" : "0");
+      if (k === "follow" && e.target.checked) deskLiveFollow(true);
+      deskLiveLines(true);
+    });
+    // the height you drag it to, kept
+    if ("ResizeObserver" in window) {
+      let t = null;
+      new ResizeObserver(() => {
+        const h = $("#desk-live-box").offsetHeight;
+        if (!h) return;
+        clearTimeout(t);
+        t = setTimeout(() => { DESK_LIVE.height = h; localStorage.setItem("desk-live-h", String(h)); }, 400);
+      }).observe($("#desk-live-box"));
+    }
+    // unloaded while another tab is open: the Charts tab and this copy never both refresh every few seconds
+    new MutationObserver(deskLiveLoad).observe($("#tab-desk"), { attributes: true, attributeFilter: ["class"] });
+    $("#desk-live-frame").addEventListener("load", () => { DESK_LIVE.follow = null; deskLiveFollow(); deskLiveLines(true); });
+  }
+  deskLiveLoad();
+}
+
+function deskLiveLoad() {
+  const f = $("#desk-live-frame");
+  if (!f) return;
+  const want = DESK_LIVE.open && $("#tab-desk").classList.contains("active");
+  const loaded = f.getAttribute("src") !== "about:blank";
+  if (want && !loaded) f.setAttribute("src", "/desk-charts#charts");
+  if (!want && loaded) f.setAttribute("src", "about:blank");
+  clearInterval(DESK_LIVE.timer);
+  if (want) DESK_LIVE.timer = setInterval(() => { deskLiveFollow(); deskLiveLines(); }, 2000);
+}
+
+function deskLiveWin() {
+  // the frame's Charts tab once it has started: { CT, ctApply }, else null. CT is a top-level const of charts.js, so it
+  // isn't on the frame's window; the frame's own eval reads it (same page origin)
+  try {
+    const w = $("#desk-live-frame")?.contentWindow;
+    const CT = w && w.eval("typeof CT === 'undefined' ? null : CT");
+    return CT && CT.started && typeof w.ctApply === "function" ? { CT, ctApply: w.ctApply } : null;
+  } catch {
+    return null;
+  }
+}
+
+function deskLiveFollow(force = false) {
+  // the selected chart to this tab's symbol: when the frame loads and when you pick another symbol, not in between,
+  // so a symbol you type in the chart's own box stays
+  if (!DESK_LIVE.opt.follow) return;
+  const w = deskLiveWin();
+  if (!w) return;
+  if (!force && DESK_LIVE.follow === DESK.symbol) return;
+  DESK_LIVE.follow = DESK.symbol;
+  try {
+    const active = w.CT.panels[w.CT.active];
+    if (active && String(active.symbol).toUpperCase() !== DESK.symbol) w.ctApply({ symbol: DESK.symbol });
+  } catch { /* the chart keeps its symbol */ }
+}
+
+function deskLiveLines(force = false) {
+  // on each chart of the frame that shows this tab's symbol: the plan's lines and, if on, the levels; added again when
+  // the chart makes a new series (another chart type) and when the plan or levels change
+  const w = deskLiveWin();
+  const s = DESK.data?.snapshot;
+  if (!w || !s) return;
+  const want = [];
+  if (DESK_LIVE.opt.plan) for (const [title, price, color] of deskPlanLines(s)) want.push({ title, price, color, width: 2, style: 0 });
+  if (DESK_LIVE.opt.levels) {
+    for (const lv of s.levels || []) {
+      if (DESK_LIVE_SKIP.has(lv.kind)) continue;
+      const color = /high/.test(lv.kind) ? DESK_C.high : /low/.test(lv.kind) ? DESK_C.low : DESK_C.close;
+      want.push({ title: lv.id, price: lv.price, color, width: 1, style: 2 });
+    }
+  }
+  const key = JSON.stringify(want.map((x) => [x.title, Math.round(x.price * 100)]));
+  let shown = 0;
+  for (const v of w.CT.views || []) {
+    if (!v || !v.series || !v.panel) continue;
+    const mine = String(v.panel.symbol || "").toUpperCase() === s.symbol;
+    const had = DESK_LIVE.keys.get(v.series);
+    if (had && (had.key !== key || !mine || force)) {
+      for (const pl of had.lines) { try { v.series.removePriceLine(pl); } catch { /* gone with the series */ } }
+      DESK_LIVE.keys.delete(v.series);
+    }
+    if (!mine) continue;
+    shown++;
+    if (DESK_LIVE.keys.has(v.series)) continue;
+    const lines = [];
+    for (const x of want) {
+      try {
+        lines.push(v.series.createPriceLine({ price: x.price, color: x.color, lineWidth: x.width, lineStyle: x.style, axisLabelVisible: true, title: x.title }));
+      } catch { /* a chart type without price lines */ }
+    }
+    DESK_LIVE.keys.set(v.series, { key, lines });
+  }
+  const note = $("#desk-live-note");
+  if (note) note.textContent = want.length && !shown ? `(lines show on charts of ${s.symbol})` : "";
+}
+
+// last, once every function and setting above exists
 loaders.desk = deskStart;
 if (activeTab() === "desk") deskStart();

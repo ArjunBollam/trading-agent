@@ -119,6 +119,35 @@ def market_for(c: Config, held: dict = {}):  # noqa: B006 - one Market (and its 
     return held["market"]
 
 
+# Run before the page's own scripts in the AI desk's copy of the Charts tab (/desk-charts): the Charts tab's saved layout
+# and watchlist switch go under their own names (so changing charts in the AI desk leaves the Charts tab as you left it),
+# desktop notifications are left to the main page (no second one for the same guard event), and only the Charts tab shows.
+DESK_EMBED = """<script>
+(function () {
+  var MAP = { "ct-state-v1": "desk-ct-state-v1", "ct-watch-hidden": "desk-ct-watch-hidden" };
+  var get = Storage.prototype.getItem, set = Storage.prototype.setItem, del = Storage.prototype.removeItem;
+  Storage.prototype.getItem = function (k) { return get.call(this, MAP[k] || k); };
+  Storage.prototype.setItem = function (k, v) { return set.call(this, MAP[k] || k, v); };
+  Storage.prototype.removeItem = function (k) { return del.call(this, MAP[k] || k); };
+  try {
+    var N = function () {};
+    N.permission = "denied";
+    N.requestPermission = function () { return Promise.resolve("denied"); };
+    window.Notification = N;
+  } catch (e) { /* the main page still notifies */ }
+  if (location.hash !== "#charts") history.replaceState(null, "", "#charts");
+  window.addEventListener("hashchange", function () { if (location.hash !== "#charts") location.hash = "#charts"; });
+  window.PAPERBOT_EMBED = "desk";
+})();
+</script>
+<style>
+  header.top, #report-alert { display: none !important; }  /* the main page shows these */
+  main { padding: 6px 8px !important; max-width: none !important; margin: 0 !important; }
+  main > .tab:not(#tab-charts) { display: none !important; }
+</style>
+"""
+
+
 def create_app(config_path: Path, token: str | None = None, timeout: float = 300,
                hosts: tuple[str, ...] = ("127.0.0.1", "localhost"), market=None) -> Starlette:
     config_path = Path(config_path).resolve()
@@ -178,6 +207,12 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
     async def index(request: Request) -> Response:
         html = (STATIC / "index.html").read_text().replace("{{TOKEN}}", token).replace("{{V}}", version())
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+    async def desk_charts(request: Request) -> Response:
+        """The Charts tab as it is, for the AI desk's Live charts frame (desk.js): the same page with DESK_EMBED run first,
+        so it keeps its own layout and doesn't change the Charts tab's. No file of the Charts tab changes."""
+        html = (STATIC / "index.html").read_text().replace("{{TOKEN}}", token).replace("{{V}}", version())
+        return HTMLResponse(html.replace("<head>", "<head>" + DESK_EMBED, 1), headers={"Cache-Control": "no-store"})
 
     # --- scanner ---
 
@@ -946,6 +981,7 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
 
     routes = [
         Route("/", index),
+        Route("/desk-charts", desk_charts),
         Route("/api/desk", desk_view),
         Route("/api/desk/positions", desk_positions),
         Route("/api/desk/plan", desk_plan, methods=["POST"]),

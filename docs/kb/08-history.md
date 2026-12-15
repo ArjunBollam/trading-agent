@@ -99,6 +99,11 @@ the early work; `git log` has every commit message.
   messages at 4,096 characters. Phone commands come from the Telegram chat too. Test alert and the bot's start alert
   delivered 18:42 ET.
 
+- **2026-12-14** AI desk **Live charts**: the Charts tab itself in a frame at the top of the AI desk
+  (`/desk-charts`, `DESK_EMBED`), with its own saved layout, following the desk's symbol and showing the plan's
+  entry/stop/target (and, if on, the desk's levels). No Charts tab file changed. desk.js's start line moved to the end
+  of the file (a `const` defined below it had stopped the tab from loading for a few minutes while it was built).
+
 ## Questions answered along the way (no code change)
 
 - 2026-11-30, data only: at the owner's request, SPY's 13 hand-placed lines from Nov 19-27 (ids `ac6c86ad`, `night-up`,

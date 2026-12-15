@@ -81,6 +81,7 @@ Tab switching: `showTab(name)` in `app.js` toggles `.tab.active` and calls `load
 | `/api/desk/positions?mode=` | GET | Each position the guard sees (logs/guard.json), with the alignment for its direction |
 | `/api/desk/plan` | POST | Start a plan run (`symbol`, `mode`, `direction` up/down/either) on a fresh snapshot; returns its id |
 | `/api/desk/runs`, `/api/desk/decide` | GET, POST | Runs in memory (until a restart) and the last 20 answers; answer a waiting card (`id`, `choice` took/pass) |
+| `/desk-charts` | GET | The Charts tab as it is, for the AI desk's Live charts frame: index.html with `DESK_EMBED` run first (own saved layout, no second desktop notification, only the Charts tab shown). No Charts file changes |
 | `/api/desk/watch` | GET, POST | The background watch: switches (`enabled`, `ai`), each position's last status, its alerts, the plans you took |
 | `/api/insiders?day=` | GET | Insider sells: a filing day's totals, largest sales and buys, by company, the 10 days offered with their totals; starts a read when the day is due |
 | `/api/insiders/refresh` | POST | Read the day's new filings now (refused while it's being read or once it's final) |
@@ -218,6 +219,27 @@ took today (thick: entry blue, stop red, target green; after it ends it stays, t
 the swing price and time. The mouse wheel scrolls the page (drag to pan, drag the axis to zoom); each chart keeps your
 zoom across the minute refresh while symbol and mode stay the same. Test `test_each_chart_marks_the_swing_points_its_
 structure_fact_names`. Checked 12-14 on live SPY: every mark matched its fact in both modes.
+
+**Live charts** (since 2026-12-14 evening; the owner: integrate everything the Charts tab has into the AI desk "so the
+charts will actually help me while the background watch runs ... as the price keeps updating", without touching the
+Charts tab). The top of the left column is the **Charts tab itself in a frame** (`/desk-charts`, `desk.js` `deskLive*`),
+beside the plan card and the background watch: every interval and chart type, indicators, candle-pattern and other
+signals, lines and drawing, positions and the guard's marks, replay, watchlist and symbol lookup, refreshing as on the
+Charts tab. Why a frame: charts.js keeps one global state (`CT`) bound to `#tab-charts`'s elements, so a second copy
+can't run in one page, and copying 2,450 lines would drift. `server.py DESK_EMBED`, run before the page's scripts in the
+frame only: the Charts layout and the watchlist switch are stored as `desk-ct-state-v1` / `desk-ct-watch-hidden`, so
+changes there leave the Charts tab's saved layout alone (checked: `ct-state-v1` unchanged); `Notification` is a stub
+(the main page already notifies; the guard-event notification has no tag and would come twice); the top bar and the
+report banner are hidden and the hash stays `#charts`. Lines drawn in the frame are the same `/api/drawings` lines as on
+the Charts tab (one set of lines). The frame is **unloaded while another tab is open** (a MutationObserver on
+`#tab-desk`'s class), so it and the Charts tab never both refresh every few seconds. Switches (kept in localStorage):
+**Follow this tab's symbol** (on: the selected chart switches when you pick a symbol above and when the frame loads, not
+in between, so a symbol typed in the chart stays), **Plan lines** (on: on charts of this symbol, the plan you took today
+or else the AI card's, as on the timeframe charts, `deskPlanLines`), **AI desk levels** (off: this tab's levels by ID;
+30-odd lines crowd the price scale). Lines are added again when a chart makes a new series (another chart type) and
+when the plan or levels change (`DESK_LIVE.keys`, a WeakMap by series). desk.js reads the frame's `CT` through the
+frame's own `eval("CT")` (a top-level const isn't on `window`). Hide/Show and the dragged height are kept. Test
+`test_the_live_charts_frame_is_the_charts_tab_with_its_own_layout`.
 
 **Background watch** (`desk_watch.py`, thread `desk_checks` in server.py, since 2026-12-13; the owner: "make it run in
 the background"). Runs whether or not the tab is open, regular hours only, on the guard's positions (logs/guard.json)

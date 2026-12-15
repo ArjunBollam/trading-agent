@@ -411,6 +411,15 @@ def test_the_tab_is_on_the_page_and_reads_a_symbol(web):
     assert web.get("/api/desk?mode=forever").status_code == 400
 
 
+def test_the_live_charts_frame_is_the_charts_tab_with_its_own_layout(web):
+    page = web.get("/").text
+    framed = web.get("/desk-charts").text
+    assert 'id="desk-live"' in page and "PAPERBOT_EMBED" not in page  # the main page is as it was
+    assert 'id="tab-charts"' in framed and "/static/charts.js" in framed and "{{TOKEN}}" not in framed
+    head = framed[:framed.index("/static/app.js")]
+    assert '"ct-state-v1": "desk-ct-state-v1"' in head and "window.Notification = N" in head  # before the page's scripts
+
+
 def test_the_tab_shows_your_positions_against_the_bigger_timeframes(web):
     web.logs.mkdir(parents=True, exist_ok=True)
     (web.logs / "guard.json").write_text(json.dumps({"updated": (datetime.now(TZ) - timedelta(minutes=30)).isoformat(),
