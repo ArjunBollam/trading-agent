@@ -21,6 +21,7 @@ const deskBadge = (cls) => DESK_BADGE[cls] || cls;
 function deskStart() {
   deskWire();
   deskLive();
+  deskAudit();
   deskLoad();
   deskPositions();
   deskRuns();
@@ -58,6 +59,7 @@ function deskWire() {
     DESK.symbol = e.target.value;
     localStorage.setItem("desk-symbol", DESK.symbol);
     deskLiveFollow();
+    deskAudit();
     deskLoad();
     deskRuns();
   });
@@ -619,6 +621,111 @@ function deskLiveLines(force = false) {
   }
   const note = $("#desk-live-note");
   if (note) note.textContent = want.length && !shown ? `(lines show on charts of ${s.symbol})` : "";
+}
+
+// ---- AI signal check (paperbot/ai_audit.py): every Charts tab label on closed candles, checked by a free AI ----
+// The AI says which comparisons a label's definition needs; code works each one out from the candles, and the verdict
+// shown is code's. A row says when the AI's own verdict disagreed with its tests, or when it named a number that
+// isn't in the evidence ("AI misread").
+
+const AUD = { timer: null, filter: localStorage.getItem("desk-aud-filter") || "invalid", wired: false, data: null };
+const AUD_V = { valid: ["Valid", "up"], invalid: ["Invalid", "down"], unsure: ["Unsure", "warn"], "AI misread": ["AI misread", ""], "no answer": ["No answer", ""] };
+const AUD_KEYS = ["valid", "invalid", "unsure", "AI misread"];
+const AUD_COL = { valid: "#22c55e", invalid: "#ef4444", unsure: "#f59e0b", "AI misread": "#64748b" };
+const AUD_F = { o: "open", h: "high", l: "low", c: "close", v: "volume", body: "body", upper: "upper wick", lower: "lower wick",
+  range: "range", level: "level", line: "line", rsi: "RSI", qqe: "QQE line", osc: "volume osc" };
+
+async function deskAudit() {
+  clearTimeout(AUD.timer);
+  const el = $("#desk-audit");
+  if (!el) return;
+  try {
+    AUD.data = await api(`/api/desk/audit?symbol=${encodeURIComponent(DESK.symbol)}`);
+    deskAuditRender();
+  } catch (e) {
+    el.innerHTML = `<div class="panel small err-text">AI signal check: ${esc(e.message)}</div>`;
+  }
+  if (activeTab() === "desk") AUD.timer = setTimeout(deskAudit, AUD.data?.state?.running ? 4000 : 30000);
+}
+
+function deskAuditTest(t) {
+  const name = (f) => AUD_F[f] || f;
+  const left = `${esc(t.a_t)} ${name(t.a)}`;
+  const k = Number(t.k) && Number(t.k) !== 1 ? `${num(Number(t.k))} × ` : "";
+  const right = t.b === "num" ? `${num(Number(t.num))}` : `${k}${t.b_t && t.b_t !== t.a_t ? esc(t.b_t) + " " : ""}${name(t.b)}`;
+  const vals = t.a_value == null || t.b_value == null ? " <span class=\"warn-text\">(a number that isn't in the evidence)</span>"
+    : ` <span class="faint">${num(t.a_value)} ${esc(t.op)} ${num(t.b_value)}</span>`;
+  const mark = t.holds == null ? "?" : t.holds ? '<span class="up">✓</span>' : '<span class="down">✗</span>';
+  return `<li>${mark} ${left} ${esc(t.op)} ${right}${vals}</li>`;
+}
+
+function deskAuditRender() {
+  const d = AUD.data, el = $("#desk-audit");
+  const rows = d.results || [];
+  // per interval: how many of each verdict, as one bar
+  const by = Object.fromEntries(d.tfs.map((tf) => [tf, Object.fromEntries(AUD_KEYS.map((k) => [k, 0]))]));
+  for (const r of rows) if (by[r.tf] && r.verdict in by[r.tf]) by[r.tf][r.verdict]++;
+  const bars = d.tfs.map((tf) => {
+    const c = by[tf], n = AUD_KEYS.reduce((a, k) => a + c[k], 0);
+    const seg = n ? AUD_KEYS.filter((k) => c[k]).map((k) => `<span style="width:${(100 * c[k]) / n}%;background:${AUD_COL[k]}" title="${c[k]} ${k}"></span>`).join("") : "";
+    return `<div class="aud-row"><b>${esc(tf)}</b><div class="aud-bar">${seg}</div><span class="small">${n ? AUD_KEYS.filter((k) => c[k]).map((k) => `${c[k]} ${k}`).join(" · ") : '<span class="faint">none checked yet</span>'}</span></div>`;
+  }).join("");
+  const st = d.state || {};
+  const last = st.last ? `last check ${when(st.last.at)} ET: ${st.last.checked} labels${st.last.stopped ? ` · stopped: ${esc(st.last.stopped)}` : ""}${(st.last.errors || []).length ? ` · ${esc(st.last.errors.join("; "))}` : ""}` : "";
+  const shown = rows.filter((r) => AUD.filter === "all" || r.verdict === AUD.filter || (AUD.filter === "flagged" && r.said && r.said !== r.verdict && r.verdict !== "AI misread"));
+  const list = shown.slice(0, 120).map((r) => {
+    const [word, cls] = AUD_V[r.verdict] || [r.verdict, ""];
+    const flip = r.said && r.said !== r.verdict && !["AI misread", "unsure"].includes(r.verdict)
+      ? `<span class="small warn-text"> · the AI said ${esc(r.said)}; its own tests say ${esc(r.verdict)}</span>` : "";
+    const at = r.tf === "1D" ? etDate(r.t) : ["1h", "4h"].includes(r.tf) ? `${etDate(r.t)} ${when(r.t)}` : when(r.t);
+    return `<li class="aud-item"><div><span class="faint">${at}</span> <b>${esc(r.tf)}</b> ${esc(r.symbol)} ${esc(r.label)}
+      <span class="psy-badge ${cls}">${esc(word)}</span>${flip}</div>
+      <div class="small muted">${esc(r.claim)}</div>
+      ${r.tests && r.tests.length ? `<ul class="aud-tests small">${r.tests.map(deskAuditTest).join("")}</ul>` : ""}
+      ${r.reason ? `<div class="small faint">The AI's rule, in its words: ${esc(r.reason)} · ${esc(r.model || "")}</div>` : ""}</li>`;
+  }).join("");
+  const seg = [["invalid", "Invalid"], ["flagged", "AI contradicted itself"], ["unsure", "Unsure"], ["AI misread", "Misread"], ["valid", "Valid"], ["all", "All"]]
+    .map(([v, n]) => `<button type="button" data-aud-f="${v}" class="${AUD.filter === v ? "on" : ""}">${n}</button>`).join("");
+  el.innerHTML = `<div class="panel aud">
+    <div class="panel-head"><h3>AI signal check</h3>
+      <span class="small muted">Every Charts tab label on closed candles (candle patterns, QQE, S/R breaks, BOS/CHoCH, line breaks and retests, and the line keeper's trend lines) on 1m, 5m, 1h, 4h and 1D, checked by a free AI. It says which comparisons each label needs; code works them out from the candles, so the verdict is code's arithmetic. A second opinion beside the Audit tab.</span></div>
+    <div class="aud-bar-row">
+      <label class="small"><input type="checkbox" id="aud-on"${d.settings.enabled ? " checked" : ""}> Check new labels every ${d.every_minutes} min of regular hours on</label>
+      <input id="aud-syms" class="small" value="${esc(d.settings.symbols.join(", "))}" aria-label="Symbols to check" size="14">
+      <span class="small faint">and what you hold</span>
+      <button type="button" class="primary" id="aud-run"${st.running ? " disabled" : ""}>Check ${esc(DESK.symbol)} now</button>
+    </div>
+    <div class="small muted">${st.running ? `<span class="psy-spin"></span> ${esc(st.progress || "checking")}` : last}
+      · today ${d.use.calls} of ${d.limits.calls} AI answers, ${Number(d.use.tokens).toLocaleString()} of ${Number(d.limits.tokens).toLocaleString()} tokens</div>
+    <div class="aud-bars">${bars}</div>
+    <div class="seg aud-filter" role="group" aria-label="Show">${seg}</div>
+    ${list ? `<ul class="aud-list">${list}</ul>` : `<p class="small muted">${rows.length ? "None of these." : `Nothing checked for ${esc(DESK.symbol)} today yet. Press Check ${esc(DESK.symbol)} now.`}</p>`}
+    ${shown.length > 120 ? `<p class="small faint">Showing the newest 120 of ${shown.length}.</p>` : ""}</div>`;
+  $("#aud-run").addEventListener("click", async () => {
+    try {
+      await api("/api/desk/audit/run", { body: { symbol: DESK.symbol } });
+      toast(`Checking ${DESK.symbol}'s labels`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+    deskAudit();
+  });
+  $("#aud-on").addEventListener("change", async (e) => {
+    await api("/api/desk/audit", { body: { enabled: e.target.checked } }).catch((x) => toast(x.message, true));
+    deskAudit();
+  });
+  $("#aud-syms").addEventListener("change", async (e) => {
+    const symbols = e.target.value.split(/[\s,]+/).filter(Boolean);
+    await api("/api/desk/audit", { body: { symbols } }).catch((x) => toast(x.message, true));
+    deskAudit();
+  });
+  el.querySelector(".aud-filter").addEventListener("click", (e) => {
+    const v = e.target.closest("button")?.dataset.audF;
+    if (!v) return;
+    AUD.filter = v;
+    localStorage.setItem("desk-aud-filter", v);
+    deskAuditRender();
+  });
 }
 
 // last, once every function and setting above exists

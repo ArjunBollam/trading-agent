@@ -971,6 +971,43 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
                              "ai": data.get("ai") or {}, "log": w.log(30)[::-1], "plans": w.desk.plans()[::-1][:20],
                              "every_minutes": dw.WATCH_MINUTES, "ai_daily": dw.AI_DAILY})
 
+    async def desk_audit(request: Request) -> Response:
+        """The AI signal check (paperbot/ai_audit.py): GET its switches, today's use, the run going and today's results
+        (?symbol= to show one); POST {enabled, symbols, tfs} to change the switches."""
+        from .. import ai_audit as aa
+
+        c = cfg()
+        a = aa.Audit(c.log_dir)
+        if request.method == "POST":
+            b = await dt_body(request)
+            a.set(**{k: b[k] for k in ("enabled", "symbols", "tfs") if k in b})
+        today = datetime.now(c.schedule.tz).date()
+        sym = str(request.query_params.get("symbol") or "").upper()
+        rows = [r for r in a.results(today, 2000) if not sym or r.get("symbol") == sym][::-1]
+        use = a.day(today)
+        return JSONResponse({"settings": a.settings(), "use": {"calls": use["calls"], "tokens": use["tokens"], "checked": len(use.get("seen") or [])},
+                             "limits": {"calls": aa.DAILY_CALLS, "tokens": aa.DAILY_TOKENS}, "every_minutes": aa.EVERY_MINUTES,
+                             "tfs": list(aa.TFS), "state": {k: v for k, v in aa.STATE.items() if k != "started"},
+                             "results": rows[:400], "total": len(rows)})
+
+    async def desk_audit_run(request: Request) -> Response:
+        """Check one symbol's labels now, in the background (refused while a check is going)."""
+        from .. import ai_audit as aa
+
+        b = await dt_body(request)
+        sym = str(b.get("symbol") or "SPY").strip().upper()
+        if not LINE_TICKER.fullmatch(sym):
+            return error("that isn't a ticker")
+        tfs = [t for t in (b.get("tfs") or aa.TFS) if t in aa.TFS] or list(aa.TFS)
+        if aa.STATE.get("running"):
+            return error("a check is already going; it says how far it has got", 409)
+        c = cfg()
+        lines = Drawings(c.log_dir / "drawings.json")
+        ask = aa.make_ask(Path(config_path).parent)
+        threading.Thread(target=aa.run_symbols, daemon=True,
+                         args=(market_for(c), c.scan, c.schedule.tz, c.log_dir, ask, [sym], tfs, datetime.now(c.schedule.tz), lines.get)).start()
+        return JSONResponse({"started": True, "symbol": sym, "tfs": tfs})
+
     async def desk_decide(request: Request) -> Response:
         b = await dt_body(request)
         try:
@@ -988,6 +1025,8 @@ def create_app(config_path: Path, token: str | None = None, timeout: float = 300
         Route("/api/desk/runs", desk_runs),
         Route("/api/desk/decide", desk_decide, methods=["POST"]),
         Route("/api/desk/watch", desk_watch, methods=["GET", "POST"]),
+        Route("/api/desk/audit", desk_audit, methods=["GET", "POST"]),
+        Route("/api/desk/audit/run", desk_audit_run, methods=["POST"]),
         Route("/api/insiders", ins_view),
         Route("/api/insiders/refresh", ins_refresh, methods=["POST"]),
         Route("/api/psychology", psy_view),
@@ -1425,6 +1464,34 @@ def desk_checks(config_path: Path, sleep=time.sleep) -> None:
         sleep(20)
 
 
+def audit_checks(config_path: Path, sleep=time.sleep) -> None:
+    """The AI signal check in the background (paperbot/ai_audit.py): every EVERY_MINUTES of regular hours, the new labels
+    on the switched-on symbols (and the ones you hold) and intervals. Its own thread: nothing else waits for it."""
+    from .. import ai_audit as aa
+    from .. import desk as desk_mod
+
+    done = None
+    while True:
+        try:
+            c = Config.load(config_path)
+            now = datetime.now(c.schedule.tz)
+            a = aa.Audit(c.log_dir)
+            st = a.settings()
+            slot = (now.date(), (now.hour * 60 + now.minute) // aa.EVERY_MINUTES)
+            if st["enabled"] and aa.regular(now) and slot != done and not aa.STATE.get("running"):
+                done = slot
+                held = [p["symbol"] for p in desk_mod.positions(c.log_dir)]
+                symbols = list(dict.fromkeys([*st["symbols"], *held]))[:6]
+                lines = Drawings(c.log_dir / "drawings.json")
+                got = aa.run_symbols(market_for(c), c.scan, c.schedule.tz, c.log_dir, aa.make_ask(Path(config_path).parent),
+                                     symbols, st["tfs"], now, lines.get)
+                if got and got.get("checked"):
+                    print(f"{now:%H:%M:%S} AI signal check: {got['checked']} labels checked ({', '.join(symbols)})", flush=True)
+        except Exception as e:  # nothing here may stop the page
+            print(f"AI signal check failed: {e!r}", flush=True)
+        sleep(30)
+
+
 def _env_value(path: Path, name: str) -> str:
     """One value from .env as it is now ("" if it isn't there)."""
     try:
@@ -1463,6 +1530,7 @@ def serve(config_path: Path, host: str = "127.0.0.1", port: int = 8765, open_bro
     threading.Thread(target=ai_checks, args=(Path(config_path).resolve(),), daemon=True).start()
     threading.Thread(target=psychology_checks, args=(Path(config_path).resolve(),), daemon=True).start()
     threading.Thread(target=desk_checks, args=(Path(config_path).resolve(),), daemon=True).start()
+    threading.Thread(target=audit_checks, args=(Path(config_path).resolve(),), daemon=True).start()
     url = f"http://127.0.0.1:{port}/"
     print(f"paperbot web: {url}  (this computer only; Ctrl-C to stop)", flush=True)
     if open_browser:

@@ -82,6 +82,7 @@ Tab switching: `showTab(name)` in `app.js` toggles `.tab.active` and calls `load
 | `/api/desk/plan` | POST | Start a plan run (`symbol`, `mode`, `direction` up/down/either) on a fresh snapshot; returns its id |
 | `/api/desk/runs`, `/api/desk/decide` | GET, POST | Runs in memory (until a restart) and the last 20 answers; answer a waiting card (`id`, `choice` took/pass) |
 | `/desk-charts` | GET | The Charts tab as it is, for the AI desk's Live charts frame: index.html with `DESK_EMBED` run first (own saved layout, no second desktop notification, only the Charts tab shown). No Charts file changes |
+| `/api/desk/audit?symbol=`, `/api/desk/audit/run` | GET/POST, POST | The AI signal check: switches (`enabled`, `symbols`, `tfs`), today's use and limits, the run going, today's results; start a check of one symbol now (`symbol`, `tfs`; 409 while one is going) |
 | `/api/desk/watch` | GET, POST | The background watch: switches (`enabled`, `ai`), each position's last status, its alerts, the plans you took |
 | `/api/insiders?day=` | GET | Insider sells: a filing day's totals, largest sales and buys, by company, the 10 days offered with their totals; starts a read when the day is due |
 | `/api/insiders/refresh` | POST | Read the day's new filings now (refused while it's being read or once it's final) |
@@ -240,6 +241,32 @@ or else the AI card's, as on the timeframe charts, `deskPlanLines`), **AI desk l
 when the plan or levels change (`DESK_LIVE.keys`, a WeakMap by series). desk.js reads the frame's `CT` through the
 frame's own `eval("CT")` (a top-level const isn't on `window`). Hide/Show and the dragged height are kept. Test
 `test_the_live_charts_frame_is_the_charts_tab_with_its_own_layout`.
+
+**AI signal check** (`ai_audit.py`, thread `audit_checks` in server.py, since 2026-12-14; the owner: "audit check each
+signal in charts tab by making live call to any AI ... free ... including the trend line drawing for all 1m, 5m, 1h,
+4h, 1 day candles"). Under Live charts. **What**: every label the Charts tab draws on closed candles, rebuilt with
+`chartdata.build` (regular hours; candle patterns, QQE, S/R breaks, smart-money BOS/CHoCH, line break/retest stages)
+plus the line keeper's trend lines themselves (through their two swing points, the nearest close between them, the
+candle that first broke them), on 1m, 5m, 1h, 4h, 1D, for the last 1/1/3/10/30 sessions (`LOOKBACK`). **Evidence**: each
+label's claim, its candles (o h l c v and body, upper/lower wick, range) and numbers code works out (level, the line's
+price on a candle, smoothed RSI and QQE line via `qqe.qqe_lines`, the S/R volume oscillator). Earlier days' 1m/5m
+candles carry their date (two sessions load, so "15:42" was ambiguous). **How**: the AI writes the comparisons the
+label's definition needs as tests (`a_t a op k x b_t b`, or a number); **code works every test out**, so the verdict is
+code's arithmetic: valid (all hold), invalid, unsure (the AI says the numbers can't decide), "AI misread" (a test names
+a number not in the evidence, or a verdict with no tests), "no answer" (asked again once in the same run). Failed
+labels get a **second look** (`REVIEW`): code shows the AI each failing test with its numbers and it keeps or fixes
+it; the row notes the change. When the AI's own verdict and its tests disagree the row says so ("AI contradicted
+itself" filter). Why tests: on 12-14 gpt-oss-20b answered "733.00 >= 749.60" and "701.80 > 702.06". **AI**: free only,
+Gemini first if `GEMINI_API_KEY` (model `GEMINI_MODEL`, default gemini-2.5-flash), then Groq qwen/qwen3.8-27b, then
+openai/gpt-oss-20b (not the paper bot's first model); 12 labels an answer, 20 s apart; at most 60 answers and 200,000
+tokens a day (`DAILY_CALLS`, `DAILY_TOKENS`); each label once a day (`use.seen`). **When**: every 5 minutes 9:31-16:05
+on the switched-on symbols (default SPY) and the ones you hold, bigger intervals first, newest first; **Check now** for
+the tab's symbol. Files: `logs/desk/ai_audit.json` (switches, today's use), `logs/desk/ai_audit/<day>.jsonl` (results).
+**First run (12-14 evening, SPY 1D/4h/1h/5m, 52 labels, ~28K tokens)**: it found real wording faults (1D Nov 5 "Bearish
+marubozu ... no wicks" with 0.50/0.29 wicks; 1h Dec 11 10:30 "Bullish belt hold ... opened at its low" 0.07 above the
+low), and about half its "invalid" were its own wrong-direction tests, which the second look mostly fixes. Treat it as a
+noisy second opinion beside the Audit tab's code check, not a verdict. Groq's free daily allowance for these models ran
+out the same evening (the paper bot shares them).
 
 **Background watch** (`desk_watch.py`, thread `desk_checks` in server.py, since 2026-12-13; the owner: "make it run in
 the background"). Runs whether or not the tab is open, regular hours only, on the guard's positions (logs/guard.json)

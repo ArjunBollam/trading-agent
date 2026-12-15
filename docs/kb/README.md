@@ -4,7 +4,7 @@ What this project is, how every part works and why it was built that way, from t
 the latest. Written so a question about the project can be answered from here without reading the code. The code
 is the final word: when a file here and the code disagree, the code is right and this file needs fixing.
 
-Last brought up to date: 2026-12-14, after keeper lines' break marks start when the line can exist (committed and pushed to main). 701 tests.
+Last brought up to date: 2026-12-14, after the AI desk's AI signal check (committed and pushed to main). 709 tests.
 
 ## Files
 
@@ -47,7 +47,7 @@ Last brought up to date: 2026-12-14, after keeper lines' break marks start when 
 | Position guard events | `paperbot/guard.py`; their chart labels `ctgLabels` / `ctGroupMarks` in `charts.js` |
 | The AI read on positions | `paperbot/coach.py`; the card `ctgCard` / `ctgClaude*` in `charts.js` |
 | The Trend line sim | `paperbot/tlsim.py`, `paperbot/web/static/tlsim.js` |
-| The AI desk tab | `paperbot/htf.py` (timeframe facts), `paperbot/desk.py` (snapshot), `paperbot/desk_watch.py` (background watch), `paperbot/agents/` (graphs), `web/static/desk.js` |
+| The AI desk tab | `paperbot/htf.py` (timeframe facts), `paperbot/desk.py` (snapshot), `paperbot/desk_watch.py` (background watch), `paperbot/ai_audit.py` (AI signal check), `paperbot/agents/` (graphs), `web/static/desk.js` |
 | A new web tab | `index.html` (nav button + `<section id="tab-NAME">`), a script registering `loaders.NAME`, routes in `server.py` |
 | A command on the Paper bot tab | `COMMANDS` in `paperbot/web/server.py`, the command itself in `paperbot/__main__.py` |
 

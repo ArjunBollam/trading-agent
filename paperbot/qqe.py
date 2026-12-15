@@ -26,7 +26,8 @@ def _ema(values: list[float | None], n: int) -> list[float | None]:
     return [None] * start + ema_series([v for v in values[start:] if v is not None], n)
 
 
-def qqe(closes: list[float], rsi_period: int = 14, smoothing: int = 5, factor: float = 4.238) -> list[QQESignal]:
+def _steps(closes: list[float], rsi_period: int = 14, smoothing: int = 5, factor: float = 4.238):
+    """(index, smoothed RSI, the QQE line) for each candle that has a line, oldest first."""
     rsi = _ema(rsi_series(closes, rsi_period), smoothing)
     wilders = rsi_period * 2 - 1
     moves: list[float | None] = [None] * len(rsi)
@@ -35,10 +36,8 @@ def qqe(closes: list[float], rsi_period: int = 14, smoothing: int = 5, factor: f
             moves[i] = abs(rsi[i] - rsi[i - 1])
     dar = [None if v is None else v * factor for v in _ema(_ema(moves, wilders), wilders)]
 
-    out: list[QQESignal] = []
     up, down, trend = 0.0, 0.0, 1  # the bands under and over the RSI, and which one is the line
     up1 = down1 = up2 = down2 = None  # the previous candles' bands (None until there are any)
-    above = below = None  # whether the RSI was over / under the line on the previous candle
     prev_rsi = None
     for i, (r, d) in enumerate(zip(rsi, dar, strict=True)):
         if r is None or d is None or prev_rsi is None:
@@ -53,7 +52,14 @@ def qqe(closes: list[float], rsi_period: int = 14, smoothing: int = 5, factor: f
         crossed_down = (up1 is not None and up2 is not None
                         and ((up1 > r and up2 <= prev_rsi) or (up1 < r and up2 >= prev_rsi)))
         trend = 1 if crossed_up else -1 if crossed_down else trend
-        line = up if trend == 1 else down
+        yield i, r, (up if trend == 1 else down)
+        up2, down2, up1, down1, prev_rsi = up1, down1, up, down, r
+
+
+def qqe(closes: list[float], rsi_period: int = 14, smoothing: int = 5, factor: float = 4.238) -> list[QQESignal]:
+    out: list[QQESignal] = []
+    above = below = None  # whether the RSI was over / under the line on the previous candle
+    for i, r, line in _steps(closes, rsi_period, smoothing, factor):
         is_above, is_below = r > line, r < line
         # the first candle with a line is warm-up: it has no earlier side to change from
         if above is not None:
@@ -62,5 +68,9 @@ def qqe(closes: list[float], rsi_period: int = 14, smoothing: int = 5, factor: f
             if is_below and not below:
                 out.append(QQESignal(i, "short", r, line))
         above, below = is_above, is_below
-        up2, down2, up1, down1, prev_rsi = up1, down1, up, down, r
     return out
+
+
+def qqe_lines(closes: list[float], rsi_period: int = 14, smoothing: int = 5, factor: float = 4.238) -> dict[int, tuple[float, float]]:
+    """{index: (smoothed RSI, QQE line)} on each candle that has a line: the numbers a QQE signal is a cross of."""
+    return {i: (r, line) for i, r, line in _steps(closes, rsi_period, smoothing, factor)}

@@ -110,6 +110,11 @@ the early work; `git log` has every commit message.
   13:42/13:43, 09:50), which the Charts tab hid but the AI read, line alerts and the Trend line sim's live view used;
   the 5m line's real 13:05 break now shows on 1m too. 701 tests.
 
+- **2026-12-14** AI desk **AI signal check** (`ai_audit.py`): every Charts tab label and the keeper's
+  trend lines on 1m-1D checked by a free AI (Gemini if keyed, Groq qwen/gpt-oss-20b); the AI writes the tests a label
+  needs and code works them out; a second look at failures; background every 5 min and Check now. `qqe.qqe_lines`
+  (QQE's numbers, signals unchanged). Also an explainer page on breaker blocks (artifact) for the owner. 709 tests.
+
 ## Questions answered along the way (no code change)
 
 - 2026-11-30, data only: at the owner's request, SPY's 13 hand-placed lines from Nov 19-27 (ids `ac6c86ad`, `night-up`,

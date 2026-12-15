@@ -771,3 +771,12 @@ a.ins-sym:hover { color: var(--accent); }
 #tab-desk .desk-live-box { resize: vertical; overflow: hidden; min-height: 320px; border: 1px solid var(--line); border-radius: 6px; background: #0d1117; }
 #tab-desk .desk-live-box[hidden] { display: none; }
 #tab-desk .desk-live-box iframe { width: 100%; height: 100%; border: 0; display: block; }
+#tab-desk .aud-bar-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+#tab-desk .aud-bars { margin: 10px 0; display: grid; gap: 5px; }
+#tab-desk .aud-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1.4fr); gap: 10px; align-items: center; }
+#tab-desk .aud-bar { display: flex; height: 12px; border-radius: 3px; overflow: hidden; background: var(--panel-2); }
+#tab-desk .aud-bar span { display: block; height: 100%; }
+#tab-desk .aud-filter { margin: 6px 0 8px; display: inline-flex; flex-wrap: wrap; }
+#tab-desk .aud-list { list-style: none; padding: 0; margin: 0; }
+#tab-desk .aud-item { border-top: 1px solid var(--line); padding: 8px 0; }
+#tab-desk .aud-tests { margin: 4px 0 2px; padding-left: 18px; }
