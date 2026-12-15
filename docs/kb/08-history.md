@@ -121,6 +121,10 @@ the early work; `git log` has every commit message.
 - **2026-12-14** OpenAI key added: models gpt-5.4-mini, gpt-4.1-mini (gpt-5-mini isn't offered); the account has no API
   credit, so OpenAI is passed over with "no API credit left" (`agents/ask._openai`, also for the AI desk) and Groq answers. 711 tests.
 
+- **2026-12-15** Lower-wick scalp (`wicksim.py`, the owner's idea) written and tested second by second on 60
+  days of real SPY and 0DTE option trades: it loses; see 06. Places no orders. Asked alongside: trading options through
+  Robinhood's MCP (possible from the owner's agent account; the project rule and `READ_ONLY_TOOLS` still forbid it).
+
 ## Questions answered along the way (no code change)
 
 - 2026-11-30, data only: at the owner's request, SPY's 13 hand-placed lines from Nov 19-27 (ids `ac6c86ad`, `night-up`,

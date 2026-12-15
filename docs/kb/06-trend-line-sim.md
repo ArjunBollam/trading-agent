@@ -151,3 +151,22 @@ lands on the newest closed candle, closes it with the stored stop/target, and pr
 (Alpaca indicative feed): bought at the ask, sold at the bid. State: `logs/tlsim/live-<date>.json`. Nothing is ordered.
 `live_view` gives the page today's lines/signals (recomputed) plus the trades as they were taken live. A weekend replay
 of Friday's minutes took the same trades at the same minutes as the backtest.
+
+## Lower-wick scalp (`paperbot/wicksim.py`, 2026-12-15; research only, places no orders)
+
+The owner's idea: a 1-minute candle makes a long lower wick at an extreme low; buy just above the low, sell a little
+higher inside the same candle. `python -m paperbot.wicksim --days 60 [--end YYYY-MM-DD]` replays SPY's real trades (SIP)
+second by second and buys one at-the-money 0DTE call 1 second after the rule holds, at real option trades (OPRA). Rules
+(no look-ahead): new low under the last 20 candles; `JUST_ABOVE` = fell 0.5 ATR from the open and is 0.15 ATR off the
+low; `WICK_FORMED` = wick at least 0.5 ATR and twice the body; 10+ seconds left. Targets 1, 5, 10, 25, 50 cents (the
+owner wrote "0.5 cents"; options move in whole cents), with and without a stop at a new low. Two fills: careful (pays
+the entry second's highest trade, sells at its lowest, a target needs a trade a cent beyond) and best case (last trade
+seen, target on touch). Past option quotes aren't available from Alpaca. No fees.
+
+**Result, 60 sessions to 12-14, 2,241 signals: it loses.** All 20 careful combinations lose (about -$1.07 to -$1.73 a
+contract); best case 19 of 20 lose, the other makes +$0.13 a contract (t 0.4: noise among 40 tries). Without a stop, a
+1-cent target wins 63-86% of trades, but makes $1 a contract at the target against an average loss of $7 to $9. Why: at the `JUST_ABOVE` entry the low holds to the candle's
+end only 38% of the time, and SPY's average move from entry to the candle's close is -$0.01. Finished candles look great
+(344 with a long lower wick at a 20-minute low closed $0.31 above it on average) only because the low is known then; by
+the time the wick shows, price is already $0.24 above it. Checked: rebuilt candles equal Alpaca's on 390 of 390 minutes
+(12-14); separate code found the same 2,241 signals and the same fills. Files: `logs/wicksim/` (62 MB).

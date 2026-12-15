@@ -4,7 +4,7 @@ What this project is, how every part works and why it was built that way, from t
 the latest. Written so a question about the project can be answered from here without reading the code. The code
 is the final word: when a file here and the code disagree, the code is right and this file needs fixing.
 
-Last brought up to date: 2026-12-14, after the AI signal check's provider order: OpenAI, then Groq, then Gemini (committed and pushed to main). 711 tests.
+Last brought up to date: 2026-12-15, after the lower-wick scalp backtest (committed and pushed to main). 720 tests.
 
 ## Files
 

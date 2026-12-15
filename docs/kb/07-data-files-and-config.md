@@ -20,6 +20,7 @@
 | `audit/<date>.json`, `audit_state.json` | audit | web Audit tab | Each signal's verdict, second source, follow-through |
 | `reports/` | outlook | web Report tab | Morning reports |
 | `tlsim/` | `tl-sim`, live step | web Trend line sim | `summary.json`, `days/`, `cache/`, `live-<date>.json` |
+| `wicksim/` | `python -m paperbot.wicksim` | it | Lower-wick scalp backtest: cached SPY and option trades, results |
 | `rehearsal/` | `paperbot rehearse` | — | Dry-run journals |
 | `simcache/` | `simulate-exits` | it | Cached option bars |
 | `optionflow/` | web (Charts tab, Options volume switch) | Charts tab | `<SYMBOL>_<date>.json` per finished day: option volume per minute (calls, puts) and its big sweeps; never fetched again |

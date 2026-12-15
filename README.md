@@ -852,6 +852,16 @@ launchctl kickstart -k gui/$(id -u)/com.paperbot.web
 launchctl bootout gui/$(id -u)/com.paperbot.web
 ```
 
+### Lower-wick scalp ([wicksim.py](paperbot/wicksim.py))
+
+Research only; it places no orders. The idea: when a 1-minute candle makes a long lower wick at a 20-minute low, buy just
+above the low and sell a little higher inside the same candle. `python -m paperbot.wicksim --days 60` replays SPY's real
+trades second by second and buys one at-the-money 0DTE call at real option trade prices, with targets of 1 to 50 cents.
+
+Over 60 sessions to Dec 14, 2026 (2,241 signals, before fees) 39 of the 40 versions tried lost, and the other is small
+enough to be luck (+$0.13 a contract, with best-case fills). The low is only known once price has left it: when buying
+just above it, it held to the candle's end 38% of the time. Past option quotes aren't available, so fills are estimates.
+
 ## Choosing the AI
 
 Set `llm.provider` in `config.yaml` and put that provider's key in `.env`. Everything else (the
