@@ -252,3 +252,44 @@ def test_auto_lines_on_1m_and_5m_start_at_the_9_30_open():
     assert run(datetime(2026, 12, 8, 9, 30, tzinfo=TZ), "1m", 1)
     assert not run(datetime(2026, 12, 8, 7, 0, tzinfo=TZ), "5m", 5)  # 7:00-9:35: most of it before 9:30
     assert run(datetime(2026, 12, 8, 4, 0, tzinfo=TZ), "15m", 15)  # longer intervals: not cut at the open
+
+
+def _minutes(rows, start):
+    """1-minute candles from (open, high, low, close) rows, one a minute from `start`."""
+    return [Bar(start + timedelta(minutes=k), o, h, lo, c, 1000) for k, (o, h, lo, c) in enumerate(rows)]
+
+
+def test_a_keeper_line_has_no_mark_before_it_could_exist():
+    # 2026-12-14, SPY: the 5m keeper's down line through the 11:15 high 709.17 and the 12:45 high 701.83, broken at
+    # 13:05. On the 1m chart the 11:18 close 709.09 was above where that line is at 11:18 (708.93), and the chart marked
+    # "Break ↑" at 11:18 and "confirmed" at 11:19, so the real break at 13:05 was never marked. The line could exist only
+    # once the 12:45 swing high was confirmed (the 12:45 candle and three more closed: 13:05).
+    d = {"id": "auto5m-d6b201604-5a", "kind": "trend", "t1": datetime(2026, 12, 14, 11, 15, tzinfo=TZ).timestamp(), "p1": 709.17,
+         "t2": datetime(2026, 12, 14, 12, 45, tzinfo=TZ).timestamp(), "p2": 701.83, "clock": "rth:5", "tf": "5m"}
+    line = line_from_json(d, TZ)
+    early = _minutes([(708.7, 709.0, 708.6, 708.8), (708.8, 709.1, 708.7, 709.09), (709.0, 709.1, 708.85, 709.0)],
+                     datetime(2026, 12, 14, 11, 17, tzinfo=TZ))
+    assert early[1].c > line.price_at(early[1].t)  # above the line as it's drawn now: the old hindsight mark
+    late = _minutes([(700.0, 700.4, 699.9, 700.2), (700.2, 700.9, 700.1, 700.8), (700.8, 701.0, 700.5, 700.9)],
+                    datetime(2026, 12, 14, 13, 4, tzinfo=TZ))
+    stages = track(line, early + late)
+    assert [(s.stage, (early + late)[s.index].t.strftime("%H:%M")) for s in stages][:1] == [("broken", "13:05")]
+    assert all((early + late)[s.index].t >= datetime(2026, 12, 14, 13, 5, tzinfo=TZ) for s in stages)
+
+
+def test_your_own_lines_keep_their_whole_history():
+    d = {"id": "mine-1", "kind": "trend", "t1": datetime(2026, 12, 14, 11, 15, tzinfo=TZ).timestamp(), "p1": 709.17,
+         "t2": datetime(2026, 12, 14, 12, 45, tzinfo=TZ).timestamp(), "p2": 701.83, "clock": "rth:5", "tf": "5m"}
+    bars = _minutes([(708.7, 709.0, 708.6, 708.8), (708.8, 709.1, 708.7, 709.09)], datetime(2026, 12, 14, 11, 17, tzinfo=TZ))
+    assert [s.stage for s in track(line_from_json(d, TZ), bars)] == ["broken"]
+
+
+def test_keeper_lines_wait_for_the_same_three_candles_as_the_keeper():
+    from paperbot import linekeeper
+    from paperbot.trendlines import KEEPER_CONFIRM, known_from
+
+    assert KEEPER_CONFIRM == linekeeper.SWING
+    one = line_from_json({"id": "auto1h-u6b181468-21c0", "kind": "trend", "t1": datetime(2026, 12, 8, 9, 30, tzinfo=TZ).timestamp(),
+                          "p1": 110.48, "t2": datetime(2026, 12, 14, 9, 30, tzinfo=TZ).timestamp(), "p2": 117.25, "clock": "rth:60"}, TZ)
+    # the 9:30 hour candle, then 10:30, 11:30 and 12:30 close it out: 13:30
+    assert known_from(one) == market_clock(datetime(2026, 12, 14, 13, 30, tzinfo=TZ), "rth:60")

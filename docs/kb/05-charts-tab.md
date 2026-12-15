@@ -125,7 +125,16 @@ rising closes.
   after 16:00).
 - **Break and retest marks** (`trendlines.track`, on the chart's own closed candles): "Break ↑/↓" where a candle closes
   through; then "Retest held" where a later candle's wick comes back within 0.1 ATR and closes on the broken side, or
-  "Retest failed".
+  "Retest failed". **Line keeper lines are tracked only from when they can exist** (since 2026-12-14,
+  `trendlines.known_from`): candles starting once the second swing point's candle and the `KEEPER_CONFIRM` (3, =
+  `linekeeper.SWING`) candles after it have closed, on the line's own clock; and from the side the line's direction
+  says price was on (down lines through highs: below; up lines: above), so a line that breaks as it's drawn still gets
+  its mark. Your own lines keep their whole history. Why: on 12-14 the SPY 1m marks had "Break ↑" 11:18 and
+  "confirmed" 11:19 on the 5m down line through 11:15 and 12:45 (a 1m close above where the line is drawn now, before
+  the line could exist), and so never its real break at 13:05; also 13:42/13:43 on a 5m line through 15:00 and 09:50
+  on a 1h line through today's 9:30 candle. The Charts tab hid those (a 5m or 1h line's marks show only on its own
+  interval, `ctdStageLabels`), but the same tracker feeds the AI read's line notes (the 10 nearest lines of every
+  interval on 1m candles), line alerts' break/retest conditions and the Trend line sim's live view, which got them.
 - **Line alert** (select a line): crossing it, or break and retest, on closed candles; follows the line if moved.
 - **Risk** button: shares/contracts from account size, risk % (1%), entry and stop (defaults past the nearest line).
 

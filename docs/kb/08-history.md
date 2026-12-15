@@ -104,6 +104,12 @@ the early work; `git log` has every commit message.
   entry/stop/target (and, if on, the desk's levels). No Charts tab file changed. desk.js's start line moved to the end
   of the file (a `const` defined below it had stopped the tab from loading for a few minutes while it was built).
 
+- **2026-12-14** Break and retest marks: line keeper lines are tracked only from when they can exist (second swing
+  point + 3 confirming candles, `trendlines.known_from`) and from the side their direction says price was on. Found
+  while reviewing the owner's trades: hindsight marks on 1m candles for 5m/1h keeper lines (SPY 11:18/11:19,
+  13:42/13:43, 09:50), which the Charts tab hid but the AI read, line alerts and the Trend line sim's live view used;
+  the 5m line's real 13:05 break now shows on 1m too. 701 tests.
+
 ## Questions answered along the way (no code change)
 
 - 2026-11-30, data only: at the owner's request, SPY's 13 hand-placed lines from Nov 19-27 (ids `ac6c86ad`, `night-up`,

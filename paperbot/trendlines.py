@@ -201,19 +201,43 @@ def _named(t: datetime, daily: bool = False) -> str:
     return t.strftime("%b %d") if daily else t.strftime("%H:%M")
 
 
+KEEPER_CONFIRM = 3  # candles after a swing point before the line keeper can use it (linekeeper.SWING)
+_KEEPER_ID = re.compile(r"^auto(\d+)([mh])-([du])")
+
+
+def known_from(line: Line) -> float | None:
+    """When a line keeper line (id "auto5m-...", "auto1h-"...) can first exist, on the line's market clock: once its
+    second swing point's candle and the KEEPER_CONFIRM candles after it have closed. A break or retest mark on a candle
+    before then would be hindsight: on 2026-12-14 the SPY 1m chart showed "Break ↑" at 11:18 and "confirmed" at 11:19 on
+    a 5m line through 11:15 and 12:45, and so never marked its real break at 13:05. None for your own lines and the
+    rest: they keep their whole history."""
+    m = _KEEPER_ID.match(line.id)
+    if not m:
+        return None
+    step = int(m[1]) * (3600 if m[2] == "h" else 60)  # one candle of the line's interval, in market-clock seconds
+    return market_clock(line.t2, line.clock) + (KEEPER_CONFIRM + 1) * step
+
+
 def track(line: Line, bars: list[Bar], tol_atr: float = 0.1) -> list[Stage]:
     """The line's breaks and retests on these (closed) candles, oldest first. After a failed retest price is back where
-    it was, so a new break can start; after a confirmed one the tracking stops."""
+    it was, so a new break can start; after a confirmed one the tracking stops. A line keeper line is tracked only from
+    the candles that start once it can exist (known_from), so no mark is drawn before the line was."""
     out: list[Stage] = []
     atr = _atr(bars)
     daily = bool(bars) and all(b.t.hour == 0 and b.t.minute == 0 for b in bars)
+    since = known_from(line)
 
     def _hm(t: datetime) -> str:
         return _named(t, daily)
 
     side = 0  # where closes have been: +1 above the line, -1 below
+    keeper = _KEEPER_ID.match(line.id)
+    if keeper:  # a keeper's down line runs through swing highs, so price was below it; an up line, above
+        side = -1 if keeper[3] == "d" else 1
     broken: Stage | None = None
     for i, b in enumerate(bars):
+        if since is not None and market_clock(b.t, line.clock) < since:
+            continue
         lp = line.price_at(b.t)
         if lp is None:
             continue
